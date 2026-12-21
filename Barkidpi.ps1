@@ -7,19 +7,21 @@
 
   Kullanım: Barkidpi.cmd'ye çift tıkla (pencere açılır).
   Komutla:  Barkidpi.ps1 Kur | Kaldir | Durum  [-Sessiz]
-            Çıkış kodu: 0 başarılı, 1 başarısız, 2 yönetici izni verilmedi.
+            Çıkış kodu: 0 başarılı, 1 başarısız (ayar değişmedi), 2 yönetici izni verilmedi,
+            3 başarısız ve önceki ayara tam dönülemedi (Kaldir çalıştır).
 #>
 param(
   [ValidateSet('', 'Kur', 'Kaldir', 'Durum')][string]$Islem = '',
   [switch]$Sessiz   # sonda "Enter'a bas" diye beklemesin
 )
 
-$Surum = '2.0'
+$Surum = '2.1'
 $Depo = 'https://github.com/larrylaffer0623/Barkidpi'
 $DNS4 = @('8.8.8.8', '9.9.9.9')                      # Google, Quad9
 $DNS6 = @('2001:4860:4860::8888', '2620:fe::fe')
 $Klasor = Join-Path $env:ProgramData 'Barkidpi'
 $YedekDosya = Join-Path $Klasor 'yedek.json'
+$BekleyenDosya = Join-Path $Klasor 'bekleyen.json'   # takılı değilken kaldırılan kartların asıl ayarı
 $SiteDosya = Join-Path $env:APPDATA 'Barkidpi\siteler.txt'
 $VarsayilanSiteler = @('discord.com', 'roblox.com')
 
@@ -32,13 +34,20 @@ function Test-Yonetici {
 
 function Get-BagliKartlar { @(Get-NetAdapter -Physical | Where-Object Status -eq 'Up') }
 
+function Get-TumKartlar { @(Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue) }
+
 function Test-Ipv6($kart) { [bool](Get-NetIPInterface -InterfaceIndex $kart.ifIndex -AddressFamily IPv6 -ErrorAction SilentlyContinue) }
 
 # Karta elle yazılmış DNS listesi. Boş metin = otomatik (modemden gelen).
+# Okunamazsa hata verir: "okunamadı" ile "otomatik" karışırsa yedek yanlış olur.
 function Get-ElleDns($kart, $aile) {
   $kok = if ($aile -eq 'ipv4') { 'Tcpip' } else { 'Tcpip6' }
   $yol = "HKLM:\SYSTEM\CurrentControlSet\Services\$kok\Parameters\Interfaces\$($kart.InterfaceGuid)"
-  [string](Get-ItemProperty $yol -ErrorAction SilentlyContinue).NameServer
+  if (-not (Test-Path $yol)) {
+    if ($aile -eq 'ipv4') { throw "$($kart.Name) kartının DNS ayarı okunamadı" }
+    return ''   # IPv6 bu kartta hiç kullanılmamış
+  }
+  [string](Get-ItemProperty $yol -ErrorAction Stop).NameServer
 }
 
 function Invoke-Netsh {
@@ -57,67 +66,128 @@ function Set-KartDns($kart, $aile, [string[]]$liste) {
   }
 }
 
+function Restore-KartDns($kart, $ayar) {
+  Set-KartDns $kart 'ipv4' ($ayar.ipv4 -split '[,\s]+')
+  if (Test-Ipv6 $kart) { Set-KartDns $kart 'ipv6' ($ayar.ipv6 -split '[,\s]+') }
+}
+
+# Yeni DNS ile ad çözülüyor ve internete çıkılıyor mu? Windows'un kendi bağlantı testi adresi kullanılır.
 function Test-Baglanti {
   Clear-DnsClientCache
   try {
-    $null = [System.Net.Dns]::GetHostAddresses('example.com')
-    $null = Invoke-WebRequest 'https://www.google.com' -UseBasicParsing -TimeoutSec 15
-    $true
+    $y = Invoke-WebRequest 'http://www.msftconnecttest.com/connecttest.txt' -UseBasicParsing -TimeoutSec 15
+    [string]$y.Content -match 'Microsoft Connect Test'
   } catch { $false }
 }
 
+# Yedek tablosu: kart kimliği -> { ad, ipv4, ipv6 } (Barkidpi'den önceki elle DNS ayarı).
+function Read-Tablo($dosya) {
+  $t = [ordered]@{}
+  if (Test-Path $dosya) {
+    (Get-Content $dosya -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).PSObject.Properties |
+      ForEach-Object { $t[$_.Name] = $_.Value }
+  }
+  $t
+}
+
+# Önce geçici dosyaya yazıp okur, sonra yerine koyar: yarıda kesilirse eski yedek bozulmaz. Boş tablo dosyayı siler.
+function Write-Tablo($dosya, $tablo) {
+  if (-not $tablo.Count) { if (Test-Path $dosya) { Remove-Item $dosya -ErrorAction Stop }; return }
+  New-Item -ItemType Directory -Force $Klasor -ErrorAction Stop | Out-Null
+  $gecici = "$dosya.yeni"
+  $tablo | ConvertTo-Json | Set-Content $gecici -Encoding UTF8 -ErrorAction Stop
+  $null = Get-Content $gecici -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+  Move-Item $gecici $dosya -Force -ErrorAction Stop
+}
+
+# Dönüş: 0 tamam, 1 olmadı ve bu denemeden önceki ayar duruyor, 3 olmadı ve geri dönüş de tam değil.
 function Install-Barkidpi {
   $kartlar = Get-BagliKartlar
-  if (-not $kartlar) { Write-Host 'Bağlı ağ kartı bulunamadı.' -ForegroundColor Red; return $false }
-  New-Item -ItemType Directory -Force $Klasor | Out-Null
+  if (-not $kartlar) { Write-Host 'Bağlı ağ kartı bulunamadı.' -ForegroundColor Red; return 1 }
 
-  # İlk kurulumdaki ayar saklanır. Tekrar Kur demek yedeği bozmaz, yalnızca yeni kartları ekler.
-  $yedek = [ordered]@{}
-  if (Test-Path $YedekDosya) {
-    (Get-Content $YedekDosya -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $yedek[$_.Name] = $_.Value }
-  }
-  foreach ($k in $kartlar) {
-    $g = [string]$k.InterfaceGuid
-    if (-not $yedek.Contains($g)) {
-      $yedek[$g] = [pscustomobject]@{ ad = $k.Name; ipv4 = Get-ElleDns $k 'ipv4'; ipv6 = Get-ElleDns $k 'ipv6' }
+  # Önce yedek. Yazılamazsa DNS'e dokunulmaz.
+  # İlk kurulumdaki ayar saklanır: tekrar Kur demek yedeği bozmaz, yalnızca yeni kartları ekler.
+  $onceki = @{}; $yeniler = @()
+  try {
+    $yedek = Read-Tablo $YedekDosya
+    $bekleyen = Read-Tablo $BekleyenDosya
+    foreach ($k in $kartlar) {
+      $g = [string]$k.InterfaceGuid
+      $onceki[$g] = [pscustomobject]@{ ad = $k.Name; ipv4 = Get-ElleDns $k 'ipv4'; ipv6 = Get-ElleDns $k 'ipv6' }
+      if (-not $yedek.Contains($g)) {
+        # Kart takılı değilken kaldırıldıysa asıl ayarı bekleyenlerde durur (şu anki ayarı bizim DNS'imizdir).
+        $yedek[$g] = if ($bekleyen.Contains($g)) { $bekleyen[$g] } else { $onceki[$g] }
+        $yeniler += $g
+      }
     }
+    Write-Tablo $YedekDosya $yedek
+  } catch {
+    Write-Host "Yedek alınamadı, hiçbir şey değiştirilmedi: $($_.Exception.Message)" -ForegroundColor Red
+    return 1
   }
-  $yedek | ConvertTo-Json | Set-Content $YedekDosya -Encoding UTF8
 
+  $degisen = @()
   try {
     foreach ($k in $kartlar) {
+      $degisen += $k
       Set-KartDns $k 'ipv4' $DNS4
       if (Test-Ipv6 $k) { Set-KartDns $k 'ipv6' $DNS6 }
       Write-Host "  $($k.Name): temiz DNS ayarlandı"
     }
-    if (-not (Test-Baglanti)) { throw 'internet testi geçmedi' }
-    Write-Host 'Tamam. Discord ya da tarayıcı açıksa tamamen kapatıp yeniden aç.' -ForegroundColor Green
-    return $true
+    if (-not (Test-Baglanti)) { throw 'temiz DNS ile internete çıkılamadı' }
   } catch {
-    Write-Host "Sorun: $($_.Exception.Message). Eski ayar geri yükleniyor..." -ForegroundColor Red
-    $null = Uninstall-Barkidpi
-    return $false
+    # Yalnızca bu denemenin değiştirdiği kartlar, bu denemeden önceki hallerine döner.
+    Write-Host "Sorun: $($_.Exception.Message). Önceki ayara dönülüyor..." -ForegroundColor Red
+    $tamam = $true
+    foreach ($k in $degisen) {
+      try { Restore-KartDns $k $onceki[[string]$k.InterfaceGuid] }
+      catch { $tamam = $false; Write-Host "  $($k.Name): $($_.Exception.Message)" -ForegroundColor Red }
+    }
+    Clear-DnsClientCache
+    if ($tamam) {
+      try { foreach ($g in $yeniler) { $yedek.Remove($g) }; Write-Tablo $YedekDosya $yedek } catch { $tamam = $false }
+    }
+    if ($tamam) { return 1 }
+    Write-Host "Önceki ayara tam dönülemedi. Yedek duruyor: Kaldır'ı çalıştır." -ForegroundColor Red
+    return 3
   }
+
+  try { foreach ($g in $yeniler) { $bekleyen.Remove($g) }; Write-Tablo $BekleyenDosya $bekleyen } catch {}
+  Write-Host 'Tamam. Discord ya da tarayıcı açıksa tamamen kapatıp yeniden aç.' -ForegroundColor Green
+  return 0
 }
 
+# Dönüş: 0 tamam, 1 bazı kartlar geri yüklenemedi (yedekleri duruyor).
 function Uninstall-Barkidpi {
-  if (-not (Test-Path $YedekDosya)) { Write-Host 'Barkidpi kurulu değil, geri alınacak bir şey yok.'; return $true }
-  $yedek = Get-Content $YedekDosya -Raw | ConvertFrom-Json
-  $hata = $false
-  foreach ($p in $yedek.PSObject.Properties) {
-    $k = Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Where-Object { [string]$_.InterfaceGuid -eq $p.Name }
-    if (-not $k) { Write-Host "  $($p.Value.ad): kart artık yok, atlandı" -ForegroundColor Yellow; continue }
-    try {
-      Set-KartDns $k 'ipv4' ($p.Value.ipv4 -split '[,\s]+')
-      if (Test-Ipv6 $k) { Set-KartDns $k 'ipv6' ($p.Value.ipv6 -split '[,\s]+') }
-      Write-Host "  $($k.Name): eski DNS geri yüklendi"
-    } catch { $hata = $true; Write-Host "  $($k.Name): $($_.Exception.Message)" -ForegroundColor Red }
+  try { $yedek = Read-Tablo $YedekDosya; $bekleyen = Read-Tablo $BekleyenDosya }
+  catch { Write-Host "Yedek okunamadı: $($_.Exception.Message)" -ForegroundColor Red; return 1 }
+  # Takılı değilken kaldırılan kart geri geldiyse o da şimdi geri yüklenir.
+  foreach ($g in @($bekleyen.Keys)) { if (-not $yedek.Contains($g)) { $yedek[$g] = $bekleyen[$g] } }
+  if (-not $yedek.Count) { Write-Host 'Barkidpi kurulu değil, geri alınacak bir şey yok.'; return 0 }
+
+  $kartlar = Get-TumKartlar
+  $kalan = [ordered]@{}; $bekle = [ordered]@{}
+  foreach ($g in @($yedek.Keys)) {
+    $ayar = $yedek[$g]
+    $k = $kartlar | Where-Object { [string]$_.InterfaceGuid -eq $g } | Select-Object -First 1
+    if (-not $k) {
+      $bekle[$g] = $ayar
+      Write-Host "  $($ayar.ad): kart takılı değil. Ayarı saklandı; takılıyken Kur ya da Kaldır deyince geri yüklenir." -ForegroundColor Yellow
+      continue
+    }
+    try { Restore-KartDns $k $ayar; Write-Host "  $($k.Name): eski DNS geri yüklendi" }
+    catch {
+      # Kapalı karta yazılamayabilir: hata sayılmaz, ayarı saklanır.
+      if ($k.Status -ne 'Up') { $bekle[$g] = $ayar; Write-Host "  $($k.Name): kart kapalı, ayarı saklandı" -ForegroundColor Yellow }
+      else { $kalan[$g] = $ayar; Write-Host "  $($k.Name): $($_.Exception.Message)" -ForegroundColor Red }
+    }
   }
   Clear-DnsClientCache
-  if ($hata) { Write-Host "Bazı kartlar geri alınamadı. Yedek silinmedi, Kaldır'ı tekrar dene." -ForegroundColor Red; return $false }
-  Remove-Item $YedekDosya
-  Write-Host 'Kaldırıldı: DNS eski haline döndü.' -ForegroundColor Green
-  return $true
+  try { Write-Tablo $BekleyenDosya $bekle; Write-Tablo $YedekDosya $kalan }
+  catch { Write-Host "Yedek güncellenemedi: $($_.Exception.Message)" -ForegroundColor Red; return 1 }
+  if ($kalan.Count) { Write-Host "Bazı kartlar geri yüklenemedi. Yedekleri duruyor, Kaldır'ı tekrar dene." -ForegroundColor Red; return 1 }
+  Write-Host 'Kaldırıldı: DNS eski ayarına döndü.' -ForegroundColor Green
+  return 0
 }
 
 # ---------------------------------------------------------------- site teşhisi
@@ -153,23 +223,28 @@ $SiteKontrol = {
   function Get-A([string]$sunucu) {
     try {
       @(Resolve-DnsName $site -Server $sunucu -Type A -DnsOnly -QuickTimeout -ErrorAction Stop |
-        Where-Object { $_.Type -eq 'A' })[0].IPAddress
-    } catch { $null }
+        Where-Object { $_.Type -eq 'A' } | ForEach-Object { $_.IPAddress })
+    } catch { @() }
+  }
+  # CDN'in tek bir arızalı adresi "engel" sayılmasın: ilk üç adresten biri tutarsa yeter.
+  function Test-Adresler($ipler) {
+    foreach ($ip in @($ipler | Select-Object -First 3)) { if (Test-Tls $ip) { return $true } }
+    $false
   }
   $sunucular = @(Get-NetAdapter -Physical | Where-Object Status -eq 'Up' |
     ForEach-Object { (Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex).ServerAddresses } |
     Where-Object { $_ -and $_ -notlike 'fec0:*' } | Select-Object -Unique)
   $cevaplar = foreach ($x in $sunucular) {
-    $ip = Get-A $x
-    [pscustomobject]@{ sunucu = $x; ip = $ip; tls = (Test-Tls $ip) }
+    $ipler = @(Get-A $x)
+    [pscustomobject]@{ sunucu = $x; ip = $ipler[0]; tls = (Test-Adresler $ipler) }
   }
-  $refIp = $null
+  $ref = @()
   try {
-    $refIp = @((Invoke-RestMethod "https://dns.google/resolve?name=$site&type=A" -TimeoutSec 6).Answer |
-      Where-Object { $_.type -eq 1 })[0].data
+    $ref = @((Invoke-RestMethod "https://dns.google/resolve?name=$site&type=A" -TimeoutSec 6).Answer |
+      Where-Object { $_.type -eq 1 } | ForEach-Object { $_.data })
   } catch {}
-  if (-not $refIp) { $refIp = Get-A '8.8.8.8' }
-  [pscustomobject]@{ site = $site; sunucular = $sunucular; cevaplar = @($cevaplar); refIp = $refIp; refTls = (Test-Tls $refIp) }
+  if (-not $ref) { $ref = @(Get-A '8.8.8.8') }
+  [pscustomobject]@{ site = $site; sunucular = $sunucular; cevaplar = @($cevaplar); refIp = $ref[0]; refTls = (Test-Adresler $ref) }
 }
 
 # Olgulardan hüküm (saf fonksiyon, testi test.ps1'de):
@@ -479,7 +554,7 @@ function Show-Pencere {
   # Pencerenin değişen durumu. İşleyiciler bu tabloyu değiştirir (kapsam sorunu olmasın).
   $G = @{
     siteler = [Collections.ArrayList]@(Get-Siteler); satir = @{}; hukum = @{}; sunucular = @()
-    isler = [Collections.ArrayList]@(); surec = $null; islem = $null; durum = $null; mesaj = $null; yeniKuruldu = $false
+    isler = [Collections.ArrayList]@(); sira = @{}; surec = $null; islem = $null; durum = $null; mesaj = $null; yeniKuruldu = $false
   }
   $havuz = [runspacefactory]::CreateRunspacePool(1, 6); $havuz.Open()
   $nabiz = New-Object Windows.Media.Animation.DoubleAnimation(1, 0.25, [TimeSpan]::FromMilliseconds(650))
@@ -527,7 +602,8 @@ function Show-Pencere {
       & $satiriYaz $site $null
       $ps = [powershell]::Create(); $ps.RunspacePool = $havuz
       $null = $ps.AddScript($SiteKontrol.ToString()).AddArgument($site)
-      $null = $G.isler.Add(@{ ps = $ps; h = $ps.BeginInvoke(); site = $site })
+      $G.sira[$site] = 1 + [int]$G.sira[$site]
+      $null = $G.isler.Add(@{ ps = $ps; h = $ps.BeginInvoke(); site = $site; no = $G.sira[$site] })
     }
   }
 
@@ -588,24 +664,29 @@ function Show-Pencere {
   $zaman = New-Object Windows.Threading.DispatcherTimer
   $zaman.Interval = [TimeSpan]::FromMilliseconds(150)
   $zaman.Add_Tick({
+      $biten = $false
       foreach ($is in @($G.isler)) {
         if (-not $is.h.IsCompleted) { continue }
         $olgu = $null
         try { $olgu = @($is.ps.EndInvoke($is.h))[0] } catch {}
         $is.ps.Dispose(); $G.isler.Remove($is)
-        if (-not $G.satir[$is.site]) { continue }
+        $biten = $true
+        # Site listeden çıkmışsa ya da aynı site için daha yeni bir deneme varsa bu sonuç atılır.
+        if (-not $G.satir[$is.site] -or $is.no -ne $G.sira[$is.site]) { continue }
         if ($olgu) { $G.sunucular = @($olgu.sunucular) }
         $G.hukum[$is.site] = Get-Hukum $olgu
         & $satiriYaz $is.site $G.hukum[$is.site]
-        if (-not $G.isler.Count -and -not $G.surec) { & $basligiGuncelle }
       }
+      if ($biten -and -not $G.isler.Count -and -not $G.surec) { & $basligiGuncelle }
       if ($G.surec -and $G.surec.HasExited) {
-        $kod = 1; try { $kod = $G.surec.ExitCode } catch {}
+        $kod = -1; try { $kod = $G.surec.ExitCode } catch {}
         $G.surec = $null
         $G.yeniKuruldu = ($G.islem -eq 'Kur' -and $kod -eq 0)
         if ($kod -ne 0) {
-          $G.mesaj = if ($G.islem -eq 'Kur') { 'Kurulamadı: temiz DNS ile internete çıkılamadı. Eski ayar geri yüklendi.' }
-          else { "Eski ayar tam geri yüklenemedi. Tekrar dene ya da Windows Ayarlar'dan DNS'i otomatik yap." }
+          $G.mesaj = if ($kod -notin 1, 3) { 'Yönetici işlemi çalışmadı. Klasör ağ sürücüsündeyse yerel diske (ör. Masaüstü) taşıyıp tekrar dene.' }
+          elseif ($G.islem -eq 'Kaldir') { 'Bazı kartlar eski ayarına döndürülemedi. Yedekleri duruyor, tekrar dene.' }
+          elseif ($kod -eq 1) { 'Kurulamadı: yedek alınamadı ya da temiz DNS ile internete çıkılamadı. Ayarın değişmedi.' }
+          else { "Kurulamadı ve önceki ayara tam dönülemedi. Yedek duruyor: 'Eski DNS ayarına dön'e bas." }
         }
         & $kontrolBaslat
       }
@@ -630,7 +711,11 @@ function Show-Pencere {
       $ad.btnDiscord.Visibility = 'Collapsed'
     })
   $w.Add_ContentRendered({ & $kontrolBaslat; $zaman.Start() })
-  $w.Add_Closed({ $zaman.Stop(); $havuz.Close() })
+  $w.Add_Closed({
+      $zaman.Stop()
+      foreach ($is in @($G.isler)) { $null = $is.ps.BeginStop($null, $null) }
+      $null = $havuz.BeginClose($null, $null)
+    })
 
   foreach ($site in @($G.siteler)) { & $satirEkle $site }
   $null = $w.ShowDialog()
@@ -646,16 +731,26 @@ function Start-Barkidpi {
       try { $p = Start-Process powershell -Verb RunAs -Wait -PassThru -ArgumentList $arg; exit $p.ExitCode }
       catch { Write-Host 'Yönetici izni verilmedi, hiçbir şey değişmedi.' -ForegroundColor Red; exit 2 }
     }
-    $ok = if ($Islem -eq 'Kur') { Install-Barkidpi } else { Uninstall-Barkidpi }
+    # Aynı anda iki Kur/Kaldır yedeği karıştırmasın.
+    $kilit = New-Object Threading.Mutex($false, 'Global\Barkidpi')
+    $bende = $false
+    try { $bende = $kilit.WaitOne(0) } catch [Threading.AbandonedMutexException] { $bende = $true }
+    if (-not $bende) { Write-Host 'Başka bir Barkidpi işlemi sürüyor.' -ForegroundColor Red; exit 1 }
+    $kod = if ($Islem -eq 'Kur') { Install-Barkidpi } else { Uninstall-Barkidpi }
+    $kilit.ReleaseMutex()
     if (-not $Sessiz) { $null = Read-Host "`nKapatmak için Enter'a bas" }
-    exit [int](-not $ok)
+    exit $kod
   }
   if ($Islem -eq 'Durum') {
     Show-Durum
     if (-not $Sessiz) { $null = Read-Host "`nKapatmak için Enter'a bas" }
     return
   }
-  Show-Pencere
+  try { Show-Pencere }
+  catch {
+    Add-Type -AssemblyName PresentationFramework
+    $null = [Windows.MessageBox]::Show("Barkidpi açılamadı:`n$($_.Exception.Message)", 'Barkidpi')
+  }
 }
 
 # Nokta ile yüklenince (. .\Barkidpi.ps1) yalnızca fonksiyonlar gelir; test.ps1 böyle kullanır.
