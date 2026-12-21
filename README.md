@@ -88,7 +88,8 @@ Kullanım sorumluluğu kullanıcıya aittir.
 ## Geliştirme
 
 Testler: `powershell -ExecutionPolicy Bypass -File test.ps1`. Hüküm mantığını ve yedekleme / geri yüklemeyi
-sahte ağ kartlarıyla dener (yedek yazılamaması, internetin gelmemesi, ikinci kartta hata, çıkarılıp takılan kart).
+sahte ağ kartlarıyla dener (yedek yazılamaması, bozuk yedek, internetin gelmemesi, DNS'in yarım yazılması,
+ikinci kartta hata, çıkarılıp takılan kart).
 Ağa çıkmaz, gerçek ayara dokunmaz.
 
 ## Lisans

@@ -15,7 +15,7 @@ param(
   [switch]$Sessiz   # sonda "Enter'a bas" diye beklemesin
 )
 
-$Surum = '2.1'
+$Surum = '2.2'
 $Depo = 'https://github.com/larrylaffer0623/Barkidpi'
 $DNS4 = @('8.8.8.8', '9.9.9.9')                      # Google, Quad9
 $DNS6 = @('2001:4860:4860::8888', '2620:fe::fe')
@@ -68,7 +68,8 @@ function Set-KartDns($kart, $aile, [string[]]$liste) {
 
 function Restore-KartDns($kart, $ayar) {
   Set-KartDns $kart 'ipv4' ($ayar.ipv4 -split '[,\s]+')
-  if (Test-Ipv6 $kart) { Set-KartDns $kart 'ipv6' ($ayar.ipv6 -split '[,\s]+') }
+  # IPv6 sorgusu yanılabilir: yine de denenir; kartta IPv6 gerçekten yoksa hata yok sayılır.
+  try { Set-KartDns $kart 'ipv6' ($ayar.ipv6 -split '[,\s]+') } catch { if (Test-Ipv6 $kart) { throw } }
 }
 
 # Yeni DNS ile ad çözülüyor ve internete çıkılıyor mu? Windows'un kendi bağlantı testi adresi kullanılır.
@@ -84,8 +85,12 @@ function Test-Baglanti {
 function Read-Tablo($dosya) {
   $t = [ordered]@{}
   if (Test-Path $dosya) {
-    (Get-Content $dosya -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).PSObject.Properties |
-      ForEach-Object { $t[$_.Name] = $_.Value }
+    (Get-Content $dosya -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).PSObject.Properties | ForEach-Object {
+      # Eksik alan "otomatik DNS" sanılmasın: bozuk kayıtla hiçbir şey yapılmaz.
+      $alanlar = @($_.Value.PSObject.Properties | ForEach-Object { $_.Name })
+      if ($alanlar -notcontains 'ipv4' -or $alanlar -notcontains 'ipv6') { throw "$dosya bozuk: $($_.Name) kaydında ipv4/ipv6 yok" }
+      $t[$_.Name] = $_.Value
+    }
   }
   $t
 }
@@ -97,7 +102,8 @@ function Write-Tablo($dosya, $tablo) {
   $gecici = "$dosya.yeni"
   $tablo | ConvertTo-Json | Set-Content $gecici -Encoding UTF8 -ErrorAction Stop
   $null = Get-Content $gecici -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-  Move-Item $gecici $dosya -Force -ErrorAction Stop
+  # Var olan yedeğin yerine tek adımda geçer (arada kesilirse eskisi durur); bir önceki hali .eski olarak kalır.
+  if (Test-Path $dosya) { [IO.File]::Replace($gecici, $dosya, "$dosya.eski") } else { [IO.File]::Move($gecici, $dosya) }
 }
 
 # Dönüş: 0 tamam, 1 olmadı ve bu denemeden önceki ayar duruyor, 3 olmadı ve geri dönüş de tam değil.
@@ -183,7 +189,13 @@ function Uninstall-Barkidpi {
     }
   }
   Clear-DnsClientCache
-  try { Write-Tablo $BekleyenDosya $bekle; Write-Tablo $YedekDosya $kalan }
+  # Sıra önemli: her kayıt her an en az bir dosyada durur (arada kesilse de kaybolmaz).
+  try {
+    $gecis = [ordered]@{}
+    foreach ($g in $bekle.Keys) { $gecis[$g] = $bekle[$g] }
+    foreach ($g in $kalan.Keys) { if ($bekleyen.Contains($g)) { $gecis[$g] = $kalan[$g] } }
+    Write-Tablo $BekleyenDosya $gecis; Write-Tablo $YedekDosya $kalan; Write-Tablo $BekleyenDosya $bekle
+  }
   catch { Write-Host "Yedek güncellenemedi: $($_.Exception.Message)" -ForegroundColor Red; return 1 }
   if ($kalan.Count) { Write-Host "Bazı kartlar geri yüklenemedi. Yedekleri duruyor, Kaldır'ı tekrar dene." -ForegroundColor Red; return 1 }
   Write-Host 'Kaldırıldı: DNS eski ayarına döndü.' -ForegroundColor Green
