@@ -87,7 +87,7 @@ function Show-Durum {
   foreach ($k in Get-BagliKartlar) {
     foreach ($s in Get-DnsClientServerAddress -InterfaceIndex $k.ifIndex) {
       $aile = if ($s.AddressFamily -eq 2) { 'IPv4' } else { 'IPv6' }
-      foreach ($srv in $s.ServerAddresses) {
+      foreach ($srv in ($s.ServerAddresses | Select-Object -Unique)) {
         $d = Get-SunucuDurumu $srv
         $renk = if ($d -eq 'temiz') { 'Green' } elseif ($d -like 'ENGEL*') { 'Red' } else { 'Yellow' }
         Write-Host ("  {0} {1} DNS {2}: {3}" -f $k.Name, $aile, $srv, $d) -ForegroundColor $renk
