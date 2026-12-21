@@ -15,7 +15,7 @@ param(
   [switch]$Sessiz   # sonda "Enter'a bas" diye beklemesin
 )
 
-$Surum = '2.2'
+$Surum = '2.3'
 $Depo = 'https://github.com/larrylaffer0623/Barkidpi'
 $DNS4 = @('8.8.8.8', '9.9.9.9')                      # Google, Quad9
 $DNS6 = @('2001:4860:4860::8888', '2620:fe::fe')
@@ -68,8 +68,10 @@ function Set-KartDns($kart, $aile, [string[]]$liste) {
 
 function Restore-KartDns($kart, $ayar) {
   Set-KartDns $kart 'ipv4' ($ayar.ipv4 -split '[,\s]+')
-  # IPv6 sorgusu yanılabilir: yine de denenir; kartta IPv6 gerçekten yoksa hata yok sayılır.
-  try { Set-KartDns $kart 'ipv6' ($ayar.ipv6 -split '[,\s]+') } catch { if (Test-Ipv6 $kart) { throw } }
+  # IPv6 sorgusu yanılabilir: yine de denenir. Hata yalnızca kartta IPv6 yoksa ve elle yazılmış
+  # IPv6 DNS de kalmadıysa yok sayılır (yarım yazılmış ya da bizden kalan adres varsa kayıt saklanır).
+  try { Set-KartDns $kart 'ipv6' ($ayar.ipv6 -split '[,\s]+') }
+  catch { if ((Test-Ipv6 $kart) -or (Get-ElleDns $kart 'ipv6')) { throw } }
 }
 
 # Yeni DNS ile ad çözülüyor ve internete çıkılıyor mu? Windows'un kendi bağlantı testi adresi kullanılır.
@@ -84,11 +86,16 @@ function Test-Baglanti {
 # Yedek tablosu: kart kimliği -> { ad, ipv4, ipv6 } (Barkidpi'den önceki elle DNS ayarı).
 function Read-Tablo($dosya) {
   $t = [ordered]@{}
+  # Yerine koyma yarıda kaldıysa asıl dosya .eski adında kalmış olabilir: geri alınır.
+  # (Bilerek silerken .eski de silinir; yani tek başına duran .eski kesilmiş bir yazmadır.)
+  if (-not (Test-Path $dosya) -and (Test-Path "$dosya.eski")) { Move-Item "$dosya.eski" $dosya -ErrorAction Stop }
   if (Test-Path $dosya) {
     (Get-Content $dosya -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop).PSObject.Properties | ForEach-Object {
       # Eksik alan "otomatik DNS" sanılmasın: bozuk kayıtla hiçbir şey yapılmaz.
       $alanlar = @($_.Value.PSObject.Properties | ForEach-Object { $_.Name })
-      if ($alanlar -notcontains 'ipv4' -or $alanlar -notcontains 'ipv6') { throw "$dosya bozuk: $($_.Name) kaydında ipv4/ipv6 yok" }
+      if ($alanlar -notcontains 'ipv4' -or $alanlar -notcontains 'ipv6' -or $_.Value.ipv4 -isnot [string] -or $_.Value.ipv6 -isnot [string]) {
+        throw "$dosya bozuk: $($_.Name) kaydında ipv4/ipv6 yok ya da metin değil"
+      }
       $t[$_.Name] = $_.Value
     }
   }
@@ -97,7 +104,10 @@ function Read-Tablo($dosya) {
 
 # Önce geçici dosyaya yazıp okur, sonra yerine koyar: yarıda kesilirse eski yedek bozulmaz. Boş tablo dosyayı siler.
 function Write-Tablo($dosya, $tablo) {
-  if (-not $tablo.Count) { if (Test-Path $dosya) { Remove-Item $dosya -ErrorAction Stop }; return }
+  if (-not $tablo.Count) {
+    foreach ($x in $dosya, "$dosya.eski") { if (Test-Path $x) { Remove-Item $x -Force -ErrorAction Stop } }
+    return
+  }
   New-Item -ItemType Directory -Force $Klasor -ErrorAction Stop | Out-Null
   $gecici = "$dosya.yeni"
   $tablo | ConvertTo-Json | Set-Content $gecici -Encoding UTF8 -ErrorAction Stop

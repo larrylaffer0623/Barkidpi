@@ -138,6 +138,19 @@ Bekle 'bozuk yedek, kaldir: kod'       1         (Uninstall-Barkidpi)
 Bekle 'bozuk yedek: DNS otomatige cevrilmedi' $temiz4 $sahte.A.ipv4
 Bekle 'bozuk yedek, kur: kod'          1         (Install-Barkidpi)
 
+Sifirla; Kart 'A' '1.1.1.1' ''
+$null = Install-Barkidpi
+Set-Content $YedekDosya '{ "A": { "ad": "Kart A", "ipv4": null, "ipv6": "" } }'   # alan var ama boş değer
+Bekle 'null alanli yedek, kaldir: kod' 1         (Uninstall-Barkidpi)
+Bekle 'null alanli yedek: DNS ayni'    $temiz4   $sahte.A.ipv4
+
+Sifirla; Kart 'A' '1.1.1.1' ''
+$null = Install-Barkidpi
+Move-Item $YedekDosya "$YedekDosya.eski"   # yerine koyma yarıda kaldı: asıl dosya .eski adında
+Bekle 'yarim kalan yazma, kaldir: kod' 0         (Uninstall-Barkidpi)
+Bekle 'yarim kalan yazma: asil ayar'   '1.1.1.1' $sahte.A.ipv4
+Bekle 'yarim kalan yazma: .eski kalmadi' $false  (Test-Path "$YedekDosya.eski")
+
 Sifirla
 if ($hata) { "$hata test kaldi"; exit 1 }
 'Hepsi gecti'
