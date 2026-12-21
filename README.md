@@ -1,6 +1,6 @@
 # Barkidpi
 
-Discord açılmıyor ya da "Starting" ekranında dakikalarca bekliyorsa sebep çoğu zaman
+Discord açılmıyor ya da "Starting" ekranında dakikalarca bekliyorsa bazı hatlarda sebep
 DPI değil, **operatörün DNS'i**: modem, Discord adreslerine gerçek adres yerine bir
 engel adresi veriyor. Discord önce o adrese bağlanmaya çalışıyor, takılıyor,
 ancak bir dakika sonra gerçek sunucuya geçiyor.
