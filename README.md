@@ -4,6 +4,8 @@ Discord "Starting" ekranında takılıyor, Roblox ya da başka bir site açılm�
 sebep DPI değil, **internet sağlayıcının DNS'i**: modem, engelli siteye gerçek adres yerine
 sahte bir adres veriyor. Barkidpi bunu tek tıkla düzeltir ve önce gerçekten sorun bu mu diye bakar.
 
+**[Siteye git](https://larrylaffer0623.github.io/Barkidpi/)**: indirmeden önce kodunu Türkçe açıklamalarla oku.
+
 | Önce | Sonra |
 |---|---|
 | ![Engel var](gorsel/engel.png) | ![Açık](gorsel/acik.png) |
@@ -23,8 +25,9 @@ sahte bir adres veriyor. Barkidpi bunu tek tıkla düzeltir ve önce gerçekten 
 
 1. [Son sürümü indir](https://github.com/larrylaffer0623/Barkidpi/releases/latest) (`Barkidpi.zip`).
 2. ZIP'e sağ tıkla, **Tümünü ayıkla** de. Yerel bir klasöre çıkar (ör. Masaüstü); ZIP'in içinden ya da ağ sürücüsünden çalıştırma.
-3. `Barkidpi.cmd` dosyasına çift tıkla. Windows "bilinmeyen yayımcı" diye sorarsa
-   **Ek bilgi → Yine de çalıştır** de.
+3. `Barkidpi.cmd` dosyasına çift tıkla. Dosyanın dijital imzası yok, o yüzden Windows
+   "Yayımcı doğrulanamadı" diye sorabilir: koda güveniyorsan **Çalıştır**'a bas.
+   Başka bir uyarı çıkarsa aynı seçenek **Ek bilgi → Yine de çalıştır** altındadır.
 4. Pencerede **ENGEL VAR** yazıyorsa **Engeli kaldır**'a bas, yönetici iznine **Evet** de.
 5. Discord ya da tarayıcı açıksa tamamen kapat ve yeniden aç.
 
@@ -54,6 +57,16 @@ Site satırındaki renkler: yeşil açılıyor, kırmızı DNS engeli (çözül�
 - Yedek yazılamazsa hiçbir şeyi değiştirmez. Ayarı yaptıktan sonra interneti dener; bağlantı yoksa kendiliğinden önceki ayara döner.
 - Çıkarılmış bir ağ kartının (ör. USB Ethernet) eski ayarı `bekleyen.json`'da saklanır; kart takılıyken *Engeli kaldır* ya da *Eski DNS ayarına dön* deyince işlenir.
 - Site listen `%APPDATA%\Barkidpi\siteler.txt` dosyasında durur.
+
+## Nereye bağlanır
+
+Siteleri her denediğinde (pencere açılınca, *Yenile* deyince, site ekleyince, ayar değişince):
+
+- Listendeki sitelere (443): bağlantı kuruluyor mu diye bakar, sayfayı açmaz.
+- Bilgisayarda ayarlı DNS sunucularına ve Google'a (`dns.google`, cevap alamazsa `8.8.8.8`): sitenin adresini sorar.
+
+Kurduktan sonra bir kez `www.msftconnecttest.com` adresine (Windows'un bağlantı testi) bağlanıp internet var mı diye bakar.
+GitHub sayfası yalnızca penceredeki GitHub yazısına basınca tarayıcıda açılır.
 
 ## Sık sorulanlar
 

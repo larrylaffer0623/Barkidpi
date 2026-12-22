@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Barkidpi'nin kodu, {{SATIR}} satır</title>
+<meta name="description" content="Barkidpi {{SURUM}} zip'inin içindeki kodun tamamı. İndirmeden oku ya da kopyala.">
+<meta name="theme-color" content="#101110">
+<link rel="icon" href="simge.svg" type="image/svg+xml">
+<link rel="preload" href="yazi/park-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="stil.css">
+</head>
+<body class="koyu">
+<header class="ust akis"><a class="ad" href="./">Barkidpi</a><a class="bag" href="{{BLOB}}/Barkidpi.ps1">GitHub'da gör</a></header>
+<main class="tam">
+  <h1>Programın tamamı bu.</h1>
+  <p>Zip'in içinde çalışan iki dosya var, ikisi de aşağıda. Yeşil satırlar kodun ne yaptığını Türkçe anlatır.</p>
+  <p>Kod okumayı bilmiyorsan kopyala, istediğin yapay zekâya yapıştır, "bu bilgisayarımda ne yapıyor?" diye sor.</p>
+  <p class="dug"><button class="d" type="button" id="kopyala" hidden>Kodu kopyala</button><a class="d iki" href="{{ZIP}}">İndir, {{KB}} KB</a></p>
+  <p class="sonuc" id="kopyaSonuc" role="status"></p>
+  <h2>Barkidpi.cmd <span>{{CMDSATIR}} satır, programı açar</span></h2>
+  <pre class="kod"><code>{{TAMCMD}}</code></pre>
+  <h2>Barkidpi.ps1 <span>{{SATIR}} satır, programın kendisi</span></h2>
+  <pre class="kod" id="ps1"><code>{{TAMPS1}}</code></pre>
+</main>
+<footer class="alt"><p>Zip'te bir de <a href="{{BLOB}}/README.md">README</a> ile <a href="{{BLOB}}/LICENSE">MIT lisansı</a> var. <a href="./">Ana sayfaya dön</a></p></footer>
+<script src="site.js"></script>
+</body>
+</html>
