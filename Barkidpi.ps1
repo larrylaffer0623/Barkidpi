@@ -3,19 +3,25 @@
 
   Bazı internet sağlayıcılarının DNS'i engelli sitelere sahte bir adres döndürür.
   Barkidpi bağlı ağ kartlarının DNS'ini Google + Quad9 yapar, eski ayarı yedekler,
-  istenince aynen geri yükler. Sürücü, servis, arka planda çalışan program yok.
+  istenince aynen geri yükler. Bu modda arka planda çalışan bir şey yoktur.
+
+  Bazı sağlayıcılar DNS doğru olsa da bağlantıyı keser (DPI). O zaman yalnızca engelli siteler için
+  bilgisayarın içinde küçük bir köprü çalışır (aşağıda "köprü"). Sürücü yok, başka trafiğe dokunmaz.
 
   Kullanım: Barkidpi.cmd'ye çift tıkla (pencere açılır).
-  Komutla:  Barkidpi.ps1 Kur | Kaldir | Durum  [-Sessiz]
+  Komutla:  Barkidpi.ps1 Kur | Kopru | Kaldir | Durum  [-Sessiz] [-Siteler a.com,b.com]
+            (Kur: DNS, Kopru: köprü. BaslangicAc | BaslangicKapat: köprü bilgisayarla başlasın mı.
+             KopruCalis ve Sina'yı program kendisi kullanır.)
             Çıkış kodu: 0 başarılı, 1 başarısız (ayar değişmedi), 2 yönetici izni verilmedi,
             3 başarısız ve önceki ayara tam dönülemedi (Kaldir çalıştır).
 #>
 param(
-  [ValidateSet('', 'Kur', 'Kaldir', 'Durum')][string]$Islem = '',
-  [switch]$Sessiz   # sonda "Enter'a bas" diye beklemesin
+  [ValidateSet('', 'Kur', 'Kopru', 'Kaldir', 'BaslangicAc', 'BaslangicKapat', 'Durum', 'KopruCalis', 'Sina')][string]$Islem = '',
+  [switch]$Sessiz,  # sonda "Enter'a bas" diye beklemesin
+  [string]$Siteler = 'discord.com'   # köprüden geçecek siteler, virgülle
 )
 
-$Surum = '2.3'
+$Surum = '3.0'
 $Depo = 'https://github.com/larrylaffer0623/Barkidpi'
 $DNS4 = @('8.8.8.8', '9.9.9.9')                      # Google, Quad9
 $DNS6 = @('2001:4860:4860::8888', '2620:fe::fe')
@@ -24,6 +30,13 @@ $YedekDosya = Join-Path $Klasor 'yedek.json'
 $BekleyenDosya = Join-Path $Klasor 'bekleyen.json'   # takılı değilken kaldırılan kartların asıl ayarı
 $SiteDosya = Join-Path $env:APPDATA 'Barkidpi\siteler.txt'
 $VarsayilanSiteler = @('discord.com', 'roblox.com')
+$KopruAdres = '127.0.0.53'                                   # yalnızca bu bilgisayardan ulaşılır
+$KopruKapilar = @(443, 2053, 2083, 2087, 2096, 8443)         # 443 dışındakiler Discord'un ses sunucusu bağlantıları
+$KopruDosya = Join-Path $Klasor 'kopru.json'                 # varsa köprü kurulu; silinince köprü kendini kapatır
+$KopruBetik = Join-Path $Klasor 'Barkidpi.ps1'
+$KopruBaslangic = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+$YontemDosya = Join-Path $env:APPDATA 'Barkidpi\yontem.txt'  # bu hatta tutan yöntem
+$DiscordAlanlari = @('discord.com', 'discord.gg', 'discord.media', 'discordapp.com', 'discordapp.net', 'discordsays.com')
 
 # ---------------------------------------------------------------- DNS motoru
 
@@ -212,27 +225,395 @@ function Uninstall-Barkidpi {
   return 0
 }
 
+# ---------------------------------------------------------------- köprü
+
+$KopruKod = @'
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+
+// Yalnızca listedeki adlar için yerel DNS + TLS köprüsü. Şifreyi açmaz, sertifika kurmaz:
+// tarayıcının ya da Discord'un ilk paketini (site adının açık yazıldığı tek paket) bölüp yollar, gerisini aynen aktarır.
+public class BarkidpiKopru {
+  // Sırayla denenir, tutan hatırlanır. Bölme yeri her zaman site adının ortasıdır.
+  //   kayit       iki ayrı TLS kaydı
+  //   ters        orta parça ilk seferde yolda düşer (TTL 1), Windows yeniden yollar: denetleyici sırasız görür
+  //   kayit-ters  ikisi birden
+  //   ufak        site adı ikişer baytlık paketlerle
+  public static readonly string[] Yontemler = { "kayit", "ters", "kayit-ters", "ufak" };
+  public class Parca { public byte[] Veri; public bool Ters; }
+  class Kayit { public IPAddress[] Adresler; public DateTime Bitis; }
+
+  readonly IPAddress yerel; readonly int[] kapilar; readonly string[] alanlar;
+  readonly List<TcpListener> dinleyiciler = new List<TcpListener>();
+  readonly ConcurrentDictionary<string, Kayit> adresler = new ConcurrentDictionary<string, Kayit>();
+  readonly ConcurrentQueue<string> gunluk = new ConcurrentQueue<string>();
+  UdpClient dns; volatile bool dur; volatile string yontem;
+
+  public string Yontem { get { return yontem; } }
+  public string[] Gunluk { get { return gunluk.ToArray(); } }
+
+  public BarkidpiKopru(string yerelAdres, int[] kapilar, string[] alanlar, string ilkYontem) {
+    yerel = IPAddress.Parse(yerelAdres); this.kapilar = kapilar; this.alanlar = alanlar;
+    yontem = Array.IndexOf(Yontemler, ilkYontem) >= 0 ? ilkYontem : null;
+    ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+    // Discord açılışta onlarca bağlantı açar: varsayılan sınırlar onları sıraya sokardı.
+    ServicePointManager.DefaultConnectionLimit = 32; ThreadPool.SetMinThreads(64, 64);
+  }
+
+  // dnsKapisi 0 ise DNS açılmaz (yalnızca deneme için).
+  public void Basla(int dnsKapisi) {
+    try {
+      if (dnsKapisi > 0) dns = new UdpClient(new IPEndPoint(yerel, dnsKapisi));
+      foreach (int k in kapilar) { var d = new TcpListener(yerel, k); d.Start(200); dinleyiciler.Add(d); }
+    } catch { Dur(); throw; }
+    if (dns != null) Task.Run(() => DnsDongusu());
+    foreach (var d in dinleyiciler) { var x = d; Task.Run(() => KabulDongusu(x)); }
+  }
+  public int Kapi(int sira) { return ((IPEndPoint)dinleyiciler[sira].LocalEndpoint).Port; }
+  public void Dur() {
+    dur = true;
+    foreach (var d in dinleyiciler) { try { d.Stop(); } catch { } }
+    if (dns != null) { try { dns.Close(); } catch { } }
+  }
+  void Yaz(string s) { gunluk.Enqueue(s); string at; while (gunluk.Count > 200) gunluk.TryDequeue(out at); }
+
+  public bool Bizim(string ad) {
+    foreach (var a in alanlar) if (ad == a || ad.EndsWith("." + a, StringComparison.Ordinal)) return true;
+    return false;
+  }
+
+  // ---- DNS: listedeki adlara köprünün adresini verir, başka hiçbir soruya cevap vermez ----
+  async Task DnsDongusu() {
+    while (!dur) {
+      try {
+        var p = await dns.ReceiveAsync();
+        byte[] c = DnsCevabi(p.Buffer);
+        if (c != null) await dns.SendAsync(c, c.Length, p.RemoteEndPoint);
+      } catch (ObjectDisposedException) { return; } catch { Thread.Sleep(20); }
+    }
+  }
+  public byte[] DnsCevabi(byte[] s) {
+    if (s == null || s.Length < 17 || (s[2] & 0xF8) != 0 || s[4] != 0 || s[5] != 1) return null;
+    var ad = new StringBuilder(); int i = 12;
+    while (i < s.Length && s[i] != 0) {
+      int n = s[i]; if (n > 63 || i + 1 + n >= s.Length) return null;
+      if (ad.Length > 0) ad.Append('.');
+      ad.Append(Encoding.ASCII.GetString(s, i + 1, n)); i += n + 1;
+    }
+    if (i + 5 > s.Length || s[i + 3] != 0 || s[i + 4] != 1) return null;   // yalnızca internet sınıfı
+    int tur = s[i + 1] << 8 | s[i + 2], soruSonu = i + 5;
+    bool bizim = Bizim(ad.ToString().ToLowerInvariant()), adres = bizim && tur == 1;
+    var c = new List<byte>();
+    c.Add(s[0]); c.Add(s[1]); c.Add((byte)(0x80 | (s[2] & 1))); c.Add((byte)(bizim ? 0x80 : 0x85));   // 5: reddedildi
+    c.AddRange(new byte[] { 0, 1, 0, (byte)(adres ? 1 : 0), 0, 0, 0, 0 });
+    for (int k = 12; k < soruSonu; k++) c.Add(s[k]);
+    if (adres) { c.AddRange(new byte[] { 0xC0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4 }); c.AddRange(yerel.GetAddressBytes()); }
+    return c.ToArray();
+  }
+
+  // Gerçek adres, adresi IP olan şifreli DNS'ten sorulur: bilgisayarın DNS'i de yoldaki müdahale de karışamaz.
+  IPAddress[] Coz(string ad) {
+    Kayit k;
+    if (adresler.TryGetValue(ad, out k) && k.Bitis > DateTime.UtcNow) return k.Adresler;
+    foreach (var kok in new[] { "https://8.8.8.8/resolve", "https://1.1.1.1/dns-query" }) {
+      try {
+        var r = (HttpWebRequest)WebRequest.Create(kok + "?type=A&name=" + Uri.EscapeDataString(ad));
+        r.Accept = "application/dns-json"; r.Timeout = 4000; r.ReadWriteTimeout = 4000; r.Proxy = null;
+        string m; using (var c = r.GetResponse()) using (var o = new StreamReader(c.GetResponseStream())) m = o.ReadToEnd();
+        var l = new List<IPAddress>();
+        foreach (Match e in Regex.Matches(m, "\"data\"\\s*:\\s*\"(\\d+\\.\\d+\\.\\d+\\.\\d+)\"")) {
+          var ip = IPAddress.Parse(e.Groups[1].Value); if (!IPAddress.IsLoopback(ip)) l.Add(ip);
+        }
+        if (l.Count > 0) { k = new Kayit { Adresler = l.ToArray(), Bitis = DateTime.UtcNow.AddMinutes(5) }; adresler[ad] = k; return k.Adresler; }
+      } catch { }
+    }
+    return k != null ? k.Adresler : new IPAddress[0];   // sorulamadıysa eski cevap hiç yoktan iyidir
+  }
+
+  // ---- ilk paket ----
+  // TLS ClientHello içinde site adının başladığı yer; bulunamazsa -1.
+  public static int AdYeri(byte[] b, out int uzunluk) {
+    uzunluk = 0;
+    try {
+      if (b[0] != 22 || b[5] != 1) return -1;
+      int i = 43; i += 1 + b[i]; i += 2 + (b[i] << 8 | b[i + 1]); i += 1 + b[i];
+      int son = i + 2 + (b[i] << 8 | b[i + 1]); i += 2;
+      while (i + 4 <= son) {
+        int tur = b[i] << 8 | b[i + 1], boy = b[i + 2] << 8 | b[i + 3];
+        if (tur == 0) { int n = b[i + 7] << 8 | b[i + 8]; if (b[i + 6] != 0 || n == 0 || i + 9 + n > b.Length) return -1; uzunluk = n; return i + 9; }
+        i += 4 + boy;
+      }
+    } catch (IndexOutOfRangeException) { }
+    return -1;
+  }
+  static byte[] Al(byte[] b, int bas, int son) { var c = new byte[son - bas]; Buffer.BlockCopy(b, bas, c, 0, c.Length); return c; }
+  static byte[] IkiKayit(byte[] b, int kes) {
+    var c = new byte[b.Length + 5]; int y1 = kes - 5, y2 = b.Length - kes;
+    Buffer.BlockCopy(b, 0, c, 0, kes); c[3] = (byte)(y1 >> 8); c[4] = (byte)y1;
+    c[kes] = b[0]; c[kes + 1] = b[1]; c[kes + 2] = b[2]; c[kes + 3] = (byte)(y2 >> 8); c[kes + 4] = (byte)y2;
+    Buffer.BlockCopy(b, kes, c, kes + 5, y2);
+    return c;
+  }
+  public static Parca[] Bol(byte[] b, string yontem) {
+    int uz, ad = AdYeri(b, out uz);
+    var l = new List<Parca>();
+    if (ad < 0) { l.Add(new Parca { Veri = b }); return l.ToArray(); }
+    // "updates.discord.com" -> "updates.dis" + "cord.com": iki yarıda da engellenen ad bütün kalmaz.
+    string[] e = Encoding.ASCII.GetString(b, ad, uz).Split('.');
+    int kuyruk = e.Length > 1 ? e[e.Length - 1].Length + 1 + e[e.Length - 2].Length : uz;
+    int kes = ad + uz - kuyruk + Math.Max(1, (e.Length > 1 ? e[e.Length - 2].Length : uz) / 2);
+    if (yontem == "kayit") {
+      var c = IkiKayit(b, kes);
+      l.Add(new Parca { Veri = Al(c, 0, kes) }); l.Add(new Parca { Veri = Al(c, kes, c.Length) });
+    } else if (yontem == "ters") {
+      l.Add(new Parca { Veri = Al(b, 0, 1) }); l.Add(new Parca { Veri = Al(b, 1, kes), Ters = true }); l.Add(new Parca { Veri = Al(b, kes, b.Length) });
+    } else if (yontem == "kayit-ters") {
+      var c = IkiKayit(b, kes);
+      l.Add(new Parca { Veri = Al(c, 0, 1) }); l.Add(new Parca { Veri = Al(c, 1, kes), Ters = true }); l.Add(new Parca { Veri = Al(c, kes, c.Length) });
+    } else {
+      l.Add(new Parca { Veri = Al(b, 0, ad) });
+      for (int i = ad; i < ad + uz; i += 2) l.Add(new Parca { Veri = Al(b, i, Math.Min(i + 2, ad + uz)) });
+      if (ad + uz < b.Length) l.Add(new Parca { Veri = Al(b, ad + uz, b.Length) });
+    }
+    return l.ToArray();
+  }
+
+  // ---- bağlantılar ----
+  async Task KabulDongusu(TcpListener d) {
+    int kapi = ((IPEndPoint)d.LocalEndpoint).Port;
+    if (Array.IndexOf(kapilar, 0) >= 0) kapi = 443;   // deneme kapısı
+    while (!dur) {
+      try { var c = await d.AcceptTcpClientAsync(); var x = Task.Run(() => Baglanti(c, kapi)); }
+      catch (ObjectDisposedException) { return; } catch { Thread.Sleep(20); }
+    }
+  }
+  static async Task<int> Oku(NetworkStream a, byte[] b, int bas, int uz, int ms) {
+    var o = a.ReadAsync(b, bas, uz);
+    if (await Task.WhenAny(o, Task.Delay(ms)) != o) { var x = o.ContinueWith(t => t.Exception); throw new TimeoutException(); }
+    return await o;
+  }
+  // shortcut: ClientHello tek TLS kaydında beklenir (Chrome, Firefox ve Discord öyle yollar); bölen istemci çıkarsa kayıtlar birleştirilmeli.
+  static async Task<byte[]> IlkKayit(NetworkStream a) {
+    var b = new byte[5 + 16384 + 256]; int n = 0, gerek = 5;
+    while (n < gerek) {
+      int r = await Oku(a, b, n, gerek - n, 10000); if (r <= 0) return null;
+      n += r;
+      if (n == 5) { if (b[0] != 22) return null; gerek = 5 + (b[3] << 8 | b[4]); if (gerek > b.Length) return null; }
+    }
+    return Al(b, 0, n);
+  }
+
+  async Task Baglanti(TcpClient c, int kapi) {
+    TcpClient u = null;
+    try {
+      c.NoDelay = true; var cs = c.GetStream();
+      byte[] ilk = await IlkKayit(cs); if (ilk == null) return;
+      int uz, yer = AdYeri(ilk, out uz); if (yer < 0) return;
+      string ad = Encoding.ASCII.GetString(ilk, yer, uz).ToLowerInvariant();
+      if (!Bizim(ad)) return;   // açık vekil sunucu olmasın
+      var ipler = Coz(ad); if (ipler.Length == 0) { Yaz(ad + " adresi bulunamadı"); return; }
+
+      var sira = new List<string>(); string bilinen = yontem;
+      if (bilinen != null) sira.Add(bilinen);
+      foreach (var y in Yontemler) if (y != bilinen) sira.Add(y);
+      var tampon = new byte[16384]; int n = 0, ipSira = 0;
+      foreach (var y in sira) {
+        // Bağlanılamayan adres yöntemin suçu değildir: öbür adrese geçilir.
+        for (int d = 0; d < Math.Min(2, ipler.Length) && u == null; d++, ipSira++) {
+          var t = new TcpClient(); t.NoDelay = true;
+          var b = t.ConnectAsync(ipler[ipSira % ipler.Length], kapi);
+          if (await Task.WhenAny(b, Task.Delay(4000)) == b && b.Status == TaskStatus.RanToCompletion) { u = t; break; }
+          var x = b.ContinueWith(z => z.Exception); t.Close();
+        }
+        if (u == null) { Yaz(ad + " bağlanılamadı"); return; }
+        try {
+          short ttl = u.Client.Ttl; var us = u.GetStream();
+          foreach (var p in Bol(ilk, y)) {
+            if (p.Ters) u.Client.Ttl = 1;
+            u.Client.Send(p.Veri);
+            if (p.Ters) u.Client.Ttl = ttl;
+          }
+          n = await Oku(us, tampon, 0, tampon.Length, 4000);
+          if (n > 0 && tampon[0] == 22) { Yaz(ad + " " + y + ": tamam"); yontem = y; break; }
+          Yaz(ad + " " + y + ": " + (n > 0 ? "beklenmeyen cevap" : "kapatıldı"));
+        } catch (Exception h) { Yaz(ad + " " + y + ": " + (h is TimeoutException ? "cevap yok" : "kesildi")); }
+        n = 0; u.Close(); u = null; ipSira++;   // sıradaki yöntem öbür adresle denensin
+      }
+      if (u == null) return;
+      u.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+      var uzak = u.GetStream();
+      await cs.WriteAsync(tampon, 0, n);
+      var gidis = Aktar(cs, uzak, u.Client); var gelis = Aktar(uzak, cs, c.Client);
+      await Task.WhenAny(gidis, gelis);
+      await Task.WhenAny(Task.WhenAll(gidis, gelis), Task.Delay(30000));   // bir yön bitti: öbürüne son sözü için süre
+    } catch { } finally { if (u != null) u.Close(); c.Close(); }
+  }
+  static async Task Aktar(NetworkStream a, NetworkStream b, Socket hedef) {
+    var t = new byte[32768];
+    try { int n; while ((n = await a.ReadAsync(t, 0, t.Length)) > 0) await b.WriteAsync(t, 0, n); } catch { }
+    try { hedef.Shutdown(SocketShutdown.Send); } catch { }
+  }
+}
+'@
+
+function Get-KopruAlanlari {
+  if (Test-Path $KopruDosya) { try { @((Get-Content $KopruDosya -Raw -ErrorAction Stop | ConvertFrom-Json).alanlar) } catch { @() } } else { @() }
+}
+
+function Test-KopruSitesi([string]$site, [string[]]$alanlar) {
+  [bool]($alanlar | Where-Object { $site -eq $_ -or $site.EndsWith(".$_") })
+}
+
+# Windows'un ad kuralı (NRPT): yalnızca bu adlar köprünün DNS'ine sorulur, bilgisayarın DNS ayarı değişmez.
+function Get-AdKurali { @(Get-DnsClientNrptRule -ErrorAction Stop | Where-Object { $_.Comment -eq 'Barkidpi' } | ForEach-Object { $_.Name }) }
+function Remove-AdKurali([string[]]$adlar) { foreach ($a in $adlar) { Remove-DnsClientNrptRule -Name $a -Force -ErrorAction Stop } }
+function Add-AdKurali([string[]]$alanlar) {
+  Add-DnsClientNrptRule -Namespace @($alanlar | ForEach-Object { $_; ".$_" }) -NameServers $KopruAdres -Comment 'Barkidpi' -DisplayName 'Barkidpi' -ErrorAction Stop
+}
+
+# Bilgisayarla başlama: Windows'un kendi başlangıç listesi (Görev Yöneticisi > Başlangıç'ta da görünür).
+# Oturum açılınca normal kullanıcı olarak başlar (yönetici değil).
+function Test-KopruBaslangic { [bool](Get-ItemProperty $KopruBaslangic).PSObject.Properties['Barkidpi'] }
+function Set-KopruBaslangic([bool]$acik) {
+  if ($acik) {
+    New-ItemProperty $KopruBaslangic -Name Barkidpi -PropertyType String -Force -ErrorAction Stop -Value (
+      'powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" KopruCalis' -f $KopruBetik) | Out-Null
+  } elseif (Test-KopruBaslangic) { Remove-ItemProperty $KopruBaslangic -Name Barkidpi -ErrorAction Stop }
+}
+
+# Klasördeki betik her oturumda çalışır: yalnızca yönetici yazabilsin, öbür kullanıcılar okusun.
+function Protect-Klasor {
+  if ((Get-Item $Klasor -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$Klasor başka bir yere yönlendirilmiş" }
+  $izin = New-Object Security.AccessControl.DirectorySecurity
+  $izin.SetSecurityDescriptorSddlForm('O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;RC;;;OW)')   # OW: dosyanın sahibi de izin değiştiremesin
+  Set-Acl $Klasor $izin -ErrorAction Stop
+}
+
+function Initialize-KopruKod { if (-not ('BarkidpiKopru' -as [type])) { Add-Type -TypeDefinition $KopruKod -ErrorAction Stop } }
+
+# Köprü bu bilgisayarda açılabiliyor mu? Açılamıyorsa ad kuralı hiç eklenmez, siteler köprüsüz kalmaz.
+function Test-KopruAcilir([string[]]$alanlar) {
+  if (Test-KopruCalisiyor) { return }
+  Initialize-KopruKod
+  $k = New-Object BarkidpiKopru($KopruAdres, [int[]]$KopruKapilar, $alanlar, '')
+  try { $k.Basla(53) } catch { throw "başka bir program köprünün kapısını (53/443) kullanıyor: $($_.Exception.GetBaseException().Message)" } finally { $k.Dur() }
+}
+
+# Dönüş: 0 tamam, 1 olmadı (önceki hâl duruyor), 3 olmadı ve iz kaldı (Kaldir çalıştır).
+function Install-Kopru([string[]]$siteler) {
+  $alanlar = @($siteler | ForEach-Object { ConvertTo-AlanAdi $_ } | Where-Object { $_ })
+  if (-not $alanlar) { Write-Host 'Köprü için site verilmedi.' -ForegroundColor Red; return 1 }
+  $alanlar = @(Get-KopruAlanlari) + $alanlar
+  if ($alanlar | Where-Object { Test-KopruSitesi $_ $DiscordAlanlari }) { $alanlar += $DiscordAlanlari }
+  $alanlar = @($alanlar | Select-Object -Unique)
+  $baslasin = -not (Test-Path $KopruDosya) -or (Test-KopruBaslangic)   # kullanıcı kapattıysa kapalı kalır
+  $vardi = [bool](Get-KopruAlanlari); $onceki = $null
+  try {
+    $onceki = @(Get-AdKurali)
+    Test-KopruAcilir $alanlar
+    New-Item -ItemType Directory -Force $Klasor -ErrorAction Stop | Out-Null
+    Protect-Klasor
+    if ($PSCommandPath -ne $KopruBetik) {
+      if (Test-Path $KopruBetik) { Remove-Item $KopruBetik -Force -ErrorAction Stop }   # üzerine yazılırsa eski sahibi kalır
+      Copy-Item $PSCommandPath $KopruBetik -ErrorAction Stop
+    }
+    Set-KopruBaslangic $baslasin
+    # Yeni kural ve ayar yerine oturmadan eskisi silinmez.
+    Add-AdKurali $alanlar
+    @{ alanlar = $alanlar; surum = $Surum } | ConvertTo-Json | Set-Content "$KopruDosya.yeni" -Encoding UTF8 -ErrorAction Stop
+    Move-Item "$KopruDosya.yeni" $KopruDosya -Force -ErrorAction Stop
+    Remove-AdKurali $onceki
+    Clear-DnsClientCache
+    Write-Host "Köprü kuruldu: $($alanlar -join ', ')" -ForegroundColor Green
+    return 0
+  } catch {
+    Write-Host "Köprü kurulamadı: $($_.Exception.Message)" -ForegroundColor Red
+    if ($vardi) { try { Remove-AdKurali @(Get-AdKurali | Where-Object { $_ -notin $onceki }); return 1 } catch { return 3 } }
+    if ((Uninstall-Kopru) -eq 0) { return 1 }
+    return 3
+  }
+}
+
+# Dönüş: 0 tamam, 1 bir kısmı kaldı. Önce ad kuralı: o kalırsa siteler köprüsüz açılmaz.
+function Uninstall-Kopru {
+  $tamam = $true
+  try { Remove-AdKurali (Get-AdKurali) } catch { $tamam = $false; Write-Host "Ad kuralı silinemedi: $($_.Exception.Message)" -ForegroundColor Red }
+  if ($tamam) {
+    try {
+      Set-KopruBaslangic $false
+      foreach ($x in $KopruDosya, $KopruBetik) { if (Test-Path $x) { Remove-Item $x -Force -ErrorAction Stop } }
+    } catch { $tamam = $false; Write-Host "Köprü dosyaları silinemedi: $($_.Exception.Message)" -ForegroundColor Red }
+  }
+  Clear-DnsClientCache
+  if ($tamam) { 0 } else { 1 }
+}
+
+function Test-KopruCalisiyor {
+  $dinlenen = @([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | ForEach-Object { "$_" })
+  -not ($KopruKapilar | Where-Object { "${KopruAdres}:$_" -notin $dinlenen })   # hepsi birden ancak köprünündür
+}
+
+function Start-Kopru {
+  Start-Process powershell -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}" KopruCalis' -f $KopruBetik)
+}
+
+# Arka planda çalışan köprü. Ayar dosyası silinince ya da değişince kendini kapatır.
+function Invoke-KopruCalis {
+  $tek = New-Object Threading.Mutex($false, 'Local\BarkidpiKopru')   # oturum başına bir tane
+  try { if (-not $tek.WaitOne(8000)) { return } } catch [Threading.AbandonedMutexException] {}   # eskisi kapanıyorsa bekler
+  if (-not (Test-Path $KopruDosya)) { return }
+  $damga = (Get-Item $KopruDosya).LastWriteTimeUtc
+  $suruyor = { (Test-Path $KopruDosya) -and (Get-Item $KopruDosya -ErrorAction SilentlyContinue).LastWriteTimeUtc -eq $damga }
+  $alanlar = @(Get-KopruAlanlari); if (-not $alanlar) { return }
+  Initialize-KopruKod
+  $bilinen = if (Test-Path $YontemDosya) { [string](Get-Content $YontemDosya -TotalCount 1) } else { '' }
+  $kopru = $null
+  while (& $suruyor) {   # kapı başka oturumun köprüsündeyse o kapanınca devralır
+    $kopru = New-Object BarkidpiKopru($KopruAdres, [int[]]$KopruKapilar, [string[]]$alanlar, $bilinen)
+    try { $kopru.Basla(53); break } catch { $kopru = $null; Start-Sleep -Seconds 1 }
+  }
+  if (-not $kopru) { return }
+  while (& $suruyor) {
+    Start-Sleep -Seconds 2
+    if ($kopru.Yontem -and $kopru.Yontem -ne $bilinen) {
+      $bilinen = $kopru.Yontem
+      try { New-Item -ItemType Directory -Force (Split-Path $YontemDosya) | Out-Null; Set-Content $YontemDosya $bilinen -Encoding ASCII } catch {}
+    }
+  }
+  $kopru.Dur()
+}
+
 # ---------------------------------------------------------------- site teşhisi
 
 # Tek bir site için ham olguları toplar (ağ işi; pencerede arka planda çalışır):
 #   - bilgisayarın kullandığı her DNS sunucusu siteye hangi adresi veriyor,
 #   - o adreste siteye geçerli sertifikayla güvenli bağlantı kurulabiliyor mu,
-#   - şifreli DNS'ten (dns.google) alınan referans adres çalışıyor mu.
+#   - şifreli DNS'ten (dns.google) alınan referans adres çalışıyor mu,
+#   - o da olmuyorsa köprü işe yarar mı (denemelik köprü, yalnızca bu denemede ve bu programın içinde açılır).
+# $kopruAdres doluysa site zaten köprüden geçiyordur: yalnızca köprü denenir.
 $SiteKontrol = {
-  param([string]$site)
+  param([string]$site, [string]$kopruKod, [string]$kopruAdres, [string[]]$bizimDns)
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   $tls = @{}
-  function Test-Tls([string]$ip) {
+  function Test-Tls([string]$ip, [int]$kapi = 443, [int]$bekle = 4000, [int]$kez = 2) {
     if (-not $ip) { return $false }
     if ($tls.ContainsKey($ip)) { return $tls[$ip] }
     $ok = $false
     # Geçici bir ağ hatası "engel" sayılmasın: tutmazsa bir kez daha dener.
-    foreach ($deneme in 1, 2) {
+    foreach ($deneme in 1..$kez) {
       $c = New-Object Net.Sockets.TcpClient; $s = $null
       try {
-        $a = $c.BeginConnect($ip, 443, $null, $null)
+        $a = $c.BeginConnect($ip, $kapi, $null, $null)
         if (-not $a.AsyncWaitHandle.WaitOne(3000)) { throw 'zaman aşımı' }
-        $c.EndConnect($a); $c.ReceiveTimeout = 5000; $c.SendTimeout = 5000
+        $c.EndConnect($a); $c.ReceiveTimeout = $bekle; $c.SendTimeout = 5000
         $s = New-Object Net.Security.SslStream($c.GetStream(), $false)
         $s.AuthenticateAsClient($site, $null, [Security.Authentication.SslProtocols]::Tls12, $false)
         $ok = $true
@@ -250,8 +631,19 @@ $SiteKontrol = {
   }
   # CDN'in tek bir arızalı adresi "engel" sayılmasın: ilk üç adresten biri tutarsa yeter.
   function Test-Adresler($ipler) {
-    foreach ($ip in @($ipler | Select-Object -First 3)) { if (Test-Tls $ip) { return $true } }
+    $kez = 2
+    foreach ($ip in @($ipler | Select-Object -First 3)) { if (Test-Tls $ip 443 4000 $kez) { return $true }; $kez = 1 }
     $false
+  }
+  if ($kopruAdres) {
+    # Köprü yeni açılıyorsa birkaç saniye tanınır; yöntemleri baştan deniyorsa cevabı uzun sürebilir.
+    $tamam = $false; $sure = [Diagnostics.Stopwatch]::StartNew()
+    while ($sure.Elapsed.TotalSeconds -lt 20) {
+      $gelen = @(); try { $gelen = @([Net.Dns]::GetHostAddresses($site) | ForEach-Object { [string]$_ }) } catch {}
+      if ($gelen -contains $kopruAdres) { $tls.Clear(); if (Test-Tls $kopruAdres 443 20000 1) { $tamam = $true; break } }
+      Start-Sleep -Milliseconds 1500
+    }
+    return [pscustomobject]@{ site = $site; sunucular = @(); cevaplar = @(); refIp = $null; refTls = $false; kopruVar = $true; kopruAcik = $tamam }
   }
   $sunucular = @(Get-NetAdapter -Physical | Where-Object Status -eq 'Up' |
     ForEach-Object { (Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex).ServerAddresses } |
@@ -266,19 +658,39 @@ $SiteKontrol = {
       Where-Object { $_.type -eq 1 } | ForEach-Object { $_.data })
   } catch {}
   if (-not $ref) { $ref = @(Get-A '8.8.8.8') }
-  [pscustomobject]@{ site = $site; sunucular = $sunucular; cevaplar = @($cevaplar); refIp = $ref[0]; refTls = (Test-Adresler $ref) }
+  $refTls = Test-Adresler $ref
+  $yontem = $null; $gunluk = @()
+  $temizDns = $sunucular.Count -and -not ($sunucular | Where-Object { $_ -notin $bizimDns })
+  $acik = @($cevaplar | Where-Object { $_.ip }).Count -and -not ($cevaplar | Where-Object { $_.ip -and -not $_.tls })
+  # Temiz DNS'in çözemeyeceği iki durum: bağlantı kesiliyor ya da temiz DNS'in cevabı yolda değişiyor.
+  if ($kopruKod -and -not $acik -and (-not $refTls -or $temizDns)) {
+    $k = $null
+    try {
+      if (-not ('BarkidpiKopru' -as [type])) { try { Add-Type -TypeDefinition $kopruKod -ErrorAction Stop } catch { if (-not ('BarkidpiKopru' -as [type])) { throw } } }
+      $k = New-Object BarkidpiKopru('127.0.0.1', [int[]]@(0), [string[]]@($site), '')
+      $k.Basla(0)
+      $tls.Clear()
+      if (Test-Tls '127.0.0.1' $k.Kapi(0) 25000 1) { $yontem = $k.Yontem }
+      $gunluk = @($k.Gunluk)
+    } catch { $gunluk += "köprü denenemedi: $($_.Exception.Message)" } finally { if ($k) { $k.Dur() } }
+  }
+  [pscustomobject]@{ site = $site; sunucular = $sunucular; cevaplar = @($cevaplar); refIp = $ref[0]; refTls = $refTls; kopruYontem = $yontem; gunluk = $gunluk }
 }
 
 # Olgulardan hüküm (saf fonksiyon, testi test.ps1'de):
 #   acik       site açılıyor
 #   dns        DNS sahte adres veriyor, temiz DNS çözer (Kur)
 #   mudahale   temiz DNS ayarlı ama cevap yolda değiştiriliyor; Barkidpi çözemez
-#   baglanti   DNS temiz, bağlantı kesiliyor (SNI/DPI) ya da site kapalı; Barkidpi çözemez
+#   dpi        bağlantı kesiliyor ama köprü denemesi tuttu (Kopru)
+#   baglanti   bağlantı kesiliyor, köprü de tutmadı ya da site kapalı; Barkidpi çözemez
+#   kopruyok   köprü kurulu ama site köprüden açılmıyor
 #   bilinmiyor internet yok ya da böyle bir site yok
 function Get-Hukum($o) {
   if (-not $o) { return 'bilinmiyor' }
+  if ($o.kopruVar) { if ($o.kopruAcik) { return 'acik' }; return 'kopruyok' }
   $cevapli = @($o.cevaplar | Where-Object { $_.ip })
   if ($cevapli.Count -and -not ($cevapli | Where-Object { -not $_.tls })) { return 'acik' }
+  if ($o.kopruYontem) { return 'dpi' }
   if ($o.refTls) {
     $yabanci = @($o.sunucular | Where-Object { $_ -notin ($DNS4 + $DNS6) })
     if (@($o.sunucular).Count -and -not $yabanci) { return 'mudahale' }
@@ -289,17 +701,30 @@ function Get-Hukum($o) {
 }
 
 $HukumMetni = @{
-  acik = 'açılıyor'; dns = 'DNS engeli'; mudahale = "DNS'e müdahale"
+  acik = 'açılıyor'; dns = 'DNS engeli'; mudahale = "DNS'e müdahale"; dpi = 'bağlantı engeli, köprü açar'; kopruyok = 'köprü cevap vermiyor'
   baglanti = 'bağlantı engeli'; bilinmiyor = 'kontrol edilemedi'
 }
 
 # Site hükümlerinden pencerenin genel durumu (saf fonksiyon).
-# ana / ikincil: düğmenin yapacağı işlem ('Kur' ya da 'Kaldir'), yoksa $null.
-function Get-GenelDurum([string[]]$kodlar, [bool]$kurulu) {
-  $geri = if ($kurulu) { 'Kaldir' } else { $null }
+# ana / ikincil: düğmenin yapacağı işlem ('Kur', 'Kopru' ya da 'Kaldir'), yoksa $null.
+function Get-GenelDurum([string[]]$kodlar, [bool]$kurulu, [bool]$kopru = $false) {
+  $geri = if ($kurulu -or $kopru) { 'Kaldir' } else { $null }
+  if ($kodlar -contains 'kopruyok') {
+    return @{ kod = 'cozulemez'; baslik = 'KÖPRÜ KAPALI'; ana = 'Kopru'; ikincil = $geri
+      aciklama = 'Köprü kurulu ama cevap vermiyor. İnternetin varsa yeniden başlat; olmazsa eski ayara dön.' }
+  }
+  if ($kodlar -contains 'dpi') {
+    return @{ kod = 'engel'; baslik = 'ENGEL VAR'; ana = 'Kopru'; ikincil = $geri
+      aciklama = 'Sağlayıcın bağlantıyı kesiyor, DNS yetmez. Barkidpi yalnızca kırmızı siteler için küçük bir köprü açar.' }
+  }
   if ($kodlar -contains 'dns') {
     return @{ kod = 'engel'; baslik = 'ENGEL VAR'; ana = 'Kur'; ikincil = $geri
       aciklama = "İnternet sağlayıcının DNS'i kırmızı sitelere sahte adres veriyor. Tek tıkla temiz DNS'e geç." }
+  }
+  # Köprü bir siteyi açtıysa, açılamayan öbür site yüzünden "çözülemiyor" denmez.
+  if ($kopru -and $kodlar -contains 'acik') {
+    return @{ kod = 'acik'; baslik = 'AÇIK'; ana = $null; ikincil = 'Kaldir'
+      aciklama = $(if ($kodlar | Where-Object { $_ -ne 'acik' }) { 'Yeşil siteler açılıyor. Ötekileri Barkidpi bu hatta açamıyor.' } else { 'Köprü çalışıyor, siteler açılıyor.' }) }
   }
   if ($kodlar -contains 'mudahale') {
     return @{ kod = 'cozulemez'; baslik = 'ÇÖZÜLEMİYOR'; ana = $null; ikincil = $geri
@@ -307,7 +732,7 @@ function Get-GenelDurum([string[]]$kodlar, [bool]$kurulu) {
   }
   if ($kodlar -contains 'baglanti') {
     return @{ kod = 'cozulemez'; baslik = 'ÇÖZÜLEMİYOR'; ana = $null; ikincil = $geri
-      aciklama = 'DNS temiz ama sarı sitelerle bağlantı kurulamıyor (SNI/DPI engeli ya da site kapalı). Barkidpi yalnızca DNS engelini aşar.' }
+      aciklama = 'Sarı sitelerle bağlantı kurulamıyor, köprü de denendi ama tutmadı (ağır bir engel ya da site kapalı).' }
   }
   if ($kodlar -notcontains 'acik') {
     return @{ kod = 'yok'; baslik = 'BAĞLANTI YOK'; ana = $null; ikincil = $geri
@@ -339,15 +764,21 @@ function Save-Siteler([string[]]$siteler) {
 
 function Show-Durum {
   Write-Host ''
-  if (Test-Path $YedekDosya) { Write-Host 'Barkidpi: KURULU' -ForegroundColor Green } else { Write-Host 'Barkidpi: kurulu değil' }
-  $renk = @{ acik = 'Green'; dns = 'Red'; mudahale = 'Yellow'; baglanti = 'Yellow'; bilinmiyor = 'DarkGray' }
+  $alanlar = @(Get-KopruAlanlari)
+  Write-Host "Barkidpi v$Surum"
+  Write-Host "  Temiz DNS: $(if (Test-Path $YedekDosya) { 'KURULU' } else { 'kurulu değil' })"
+  Write-Host "  Köprü:     $(if ($alanlar) { 'KURULU (' + ($alanlar -join ', ') + ')' } else { 'kurulu değil' })"
+  if ($alanlar) { Write-Host "             $(if (Test-KopruCalisiyor) { 'çalışıyor' } else { 'ÇALIŞMIYOR' }), bilgisayarla başlama $(if (Test-KopruBaslangic) { 'açık' } else { 'kapalı' })" }
+  $renk = @{ acik = 'Green'; dns = 'Red'; dpi = 'Red'; mudahale = 'Yellow'; baglanti = 'Yellow'; kopruyok = 'Yellow'; bilinmiyor = 'DarkGray' }
   $kodlar = foreach ($site in Get-Siteler) {
-    $kod = Get-Hukum (& $SiteKontrol $site)
+    $o = & $SiteKontrol $site $KopruKod $(if (Test-KopruSitesi $site $alanlar) { $KopruAdres }) ($DNS4 + $DNS6)
+    $kod = Get-Hukum $o
     Write-Host ('  {0,-28} {1}' -f $site, $HukumMetni[$kod]) -ForegroundColor $renk[$kod]
+    foreach ($satir in @($o.gunluk)) { if ($satir) { Write-Host "      $satir" -ForegroundColor DarkGray } }
     $kod
   }
   Write-Host ''
-  Write-Host (Get-GenelDurum $kodlar (Test-Path $YedekDosya)).aciklama
+  Write-Host (Get-GenelDurum $kodlar (Test-Path $YedekDosya) ([bool]$alanlar)).aciklama
 }
 
 # ---------------------------------------------------------------- pencere
@@ -423,6 +854,29 @@ $Xaml = @'
         <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#EDEBE3"/></Trigger>
         <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
       </Style.Triggers>
+    </Style>
+    <Style x:Key="Ayar" TargetType="CheckBox">
+      <Setter Property="Foreground" Value="#B9B8B0"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FocusVisualStyle" Value="{StaticResource Odak}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <StackPanel Orientation="Horizontal" Background="Transparent">
+              <Border x:Name="k" Width="16" Height="16" BorderBrush="#6E7068" BorderThickness="1" CornerRadius="3" VerticalAlignment="Center">
+                <Rectangle x:Name="i" Width="8" Height="8" Fill="#8FE388" Visibility="Hidden"/>
+              </Border>
+              <ContentPresenter VerticalAlignment="Center" Margin="10,5,0,5"/>
+            </StackPanel>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True"><Setter TargetName="i" Property="Visibility" Value="Visible"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="k" Property="BorderBrush" Value="#EDEBE3"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="k" Property="BorderBrush" Value="#3A3D37"/><Setter Property="Foreground" Value="#8C8E85"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
     </Style>
     <Style x:Key="Simge" TargetType="Button">
       <Setter Property="Foreground" Value="#8C8E85"/>
@@ -548,6 +1002,7 @@ $Xaml = @'
           <Button x:Name="btnEkle" Grid.Column="1" Content="Dene" Style="{StaticResource Cizgi}" Margin="8,0,0,0"/>
         </Grid>
         <TextBlock x:Name="txtSiteHata" Foreground="#F2B84B" FontSize="12" Margin="0,6,0,0" Visibility="Collapsed"/>
+        <CheckBox x:Name="chkBaslat" Style="{StaticResource Ayar}" HorizontalAlignment="Left" Margin="0,12,0,-6" Visibility="Collapsed"/>
       </StackPanel>
 
       <Border Grid.Row="6" Background="#262824"/>
@@ -566,16 +1021,18 @@ function Show-Pencere {
   $w = [Windows.Markup.XamlReader]::Parse($Xaml)
   $ad = @{}
   foreach ($n in 'btnKucult', 'btnKapat', 'kare', 'txtDurum', 'txtAciklama', 'btnAna', 'btnIkincil', 'btnDiscord', 'btnYenile',
-    'pnlSiteler', 'txtSite', 'txtSiteIpucu', 'btnEkle', 'txtSiteHata', 'txtDns', 'btnDepo') { $ad[$n] = $w.FindName($n) }
+    'pnlSiteler', 'txtSite', 'txtSiteIpucu', 'btnEkle', 'txtSiteHata', 'txtDns', 'btnDepo', 'chkBaslat') { $ad[$n] = $w.FindName($n) }
 
   $firca = { param($hex) [Windows.Media.BrushConverter]::new().ConvertFromString($hex) }
-  $renk = @{ acik = '#8FE388'; dns = '#FF6B5A'; mudahale = '#F2B84B'; baglanti = '#F2B84B'; bilinmiyor = '#8C8E85'
+  $renk = @{ acik = '#8FE388'; dns = '#FF6B5A'; dpi = '#FF6B5A'; kopruyok = '#F2B84B'; mudahale = '#F2B84B'; baglanti = '#F2B84B'; bilinmiyor = '#8C8E85'
     engel = '#FF6B5A'; cozulemez = '#F2B84B'; yok = '#8C8E85'; gereksiz = '#8FE388' }
-  $dugmeYazisi = @{ Kur = 'Engeli kaldır'; Kaldir = 'Eski DNS ayarına dön' }
+  $dugmeYazisi = @{ Kur = 'Engeli kaldır'; Kopru = 'Engeli kaldır'; Kaldir = 'Eski DNS ayarına dön' }
+
+  $discordAcici = Join-Path $env:LOCALAPPDATA 'Discord\Update.exe'
 
   # Pencerenin değişen durumu. İşleyiciler bu tabloyu değiştirir (kapsam sorunu olmasın).
   $G = @{
-    siteler = [Collections.ArrayList]@(Get-Siteler); satir = @{}; hukum = @{}; sunucular = @()
+    siteler = [Collections.ArrayList]@(Get-Siteler); satir = @{}; hukum = @{}; gunluk = @{}; sunucular = @()
     isler = [Collections.ArrayList]@(); sira = @{}; surec = $null; islem = $null; durum = $null; mesaj = $null; yeniKuruldu = $false
   }
   $havuz = [runspacefactory]::CreateRunspacePool(1, 6); $havuz.Open()
@@ -587,24 +1044,34 @@ function Show-Pencere {
     param($baslik, $aciklama, $hex, [bool]$bekliyor)
     $ad.txtDurum.Text = $baslik; $ad.txtAciklama.Text = $aciklama; $ad.kare.Fill = & $firca $hex
     $ad.kare.BeginAnimation([Windows.UIElement]::OpacityProperty, $(if ($bekliyor) { $nabiz } else { $null }))
-    if ($bekliyor) { $ad.btnAna.IsEnabled = $false; $ad.btnIkincil.IsEnabled = $false; $ad.btnYenile.IsEnabled = $false }
+    if ($bekliyor) { $ad.btnAna.IsEnabled = $false; $ad.btnIkincil.IsEnabled = $false; $ad.btnYenile.IsEnabled = $false; $ad.chkBaslat.IsEnabled = $false }
   }
 
   $basligiGuncelle = {
-    $kurulu = Test-Path $YedekDosya
-    $d = Get-GenelDurum @($G.siteler | ForEach-Object { $G.hukum[$_] }) $kurulu
+    $kopru = Test-Path $KopruDosya
+    $kodlar = @($G.siteler | ForEach-Object { $G.hukum[$_] })
+    $d = Get-GenelDurum $kodlar (Test-Path $YedekDosya) $kopru
     $G.durum = $d
     $aciklama = $d.aciklama
     if ($G.mesaj) { $aciklama = $G.mesaj; $G.mesaj = $null }
-    elseif ($G.yeniKuruldu -and $d.kod -eq 'acik') { $aciklama = 'Temiz DNS ayarlandı. Discord ya da tarayıcı açıksa tamamen kapatıp yeniden aç.' }
+    elseif ($G.yeniKuruldu -and $d.kod -eq 'acik') { $aciklama = 'Engel kalktı. Discord ya da tarayıcı açıksa tamamen kapatıp yeniden aç.' }
+    # Hiçbir yöntem tutmadıysa ne olduğu ekran görüntüsünde de okunsun.
+    $tutmayan = @($G.siteler | Where-Object { $G.hukum[$_] -eq 'baglanti' -and $G.gunluk[$_] })[0]
+    if ($d.kod -eq 'cozulemez' -and $tutmayan) { $aciklama += "`n" + (($G.gunluk[$tutmayan] -replace ('^' + [regex]::Escape($tutmayan) + ' ')) -join ' · ') }
     & $basligiYaz $d.baslik $aciklama $renk[$d.kod] $false
     $ad.btnAna.IsEnabled = $true; $ad.btnIkincil.IsEnabled = $true; $ad.btnYenile.IsEnabled = $true
+    # Köprü çalışan bir programdır, başlaması gerekir; DNS ise Windows'un kendi ayarıdır, kalıcıdır.
+    $ad.chkBaslat.Visibility = if ($kopru -or (Test-Path $YedekDosya)) { 'Visible' } else { 'Collapsed' }
+    $ad.chkBaslat.IsEnabled = $kopru
+    $ad.chkBaslat.IsChecked = -not $kopru -or (Test-KopruBaslangic)
+    $ad.chkBaslat.Content = 'Bilgisayarla başlat' + $(if (-not $kopru) { ' (gerekmez, DNS ayarı kalıcı)' } elseif (-not $ad.chkBaslat.IsChecked) { " (kapalı: önce Barkidpi'yi aç)" })
     $ad.btnAna.Visibility = if ($d.ana) { 'Visible' } else { 'Collapsed' }
+    if ($d.ana) { $ad.btnAna.Content = if ($kodlar -contains 'kopruyok') { 'Köprüyü yeniden başlat' } else { $dugmeYazisi[$d.ana] } }
     $ad.btnIkincil.Visibility = if ($d.ikincil) { 'Visible' } else { 'Collapsed' }
-    if ($d.ikincil) { $ad.btnIkincil.Content = if ($d.kod -eq 'gereksiz') { "Yine de temiz DNS'e geç" } else { $dugmeYazisi[$d.ikincil] } }
-    $ad.btnDiscord.Visibility = if ($G.yeniKuruldu -and $d.kod -eq 'acik' -and (Get-Process Discord -ErrorAction SilentlyContinue)) { 'Visible' } else { 'Collapsed' }
+    if ($d.ikincil) { $ad.btnIkincil.Content = if ($d.kod -eq 'gereksiz') { "Yine de temiz DNS'e geç" } elseif ($kopru) { 'Köprüyü kaldır, eski ayara dön' } else { $dugmeYazisi[$d.ikincil] } }
+    $ad.btnDiscord.Visibility = if ($G.yeniKuruldu -and $d.kod -eq 'acik' -and (Get-Process Discord -ErrorAction SilentlyContinue) -and (Test-Path $discordAcici)) { 'Visible' } else { 'Collapsed' }
     $bizim = $G.sunucular.Count -and -not ($G.sunucular | Where-Object { $_ -notin ($DNS4 + $DNS6) })
-    $ad.txtDns.Text = if ($bizim) { 'DNS  Google + Quad9' } elseif ($G.sunucular.Count) { 'DNS  ' + (($G.sunucular | Select-Object -First 2) -join '  ') + $(if ($G.sunucular.Count -gt 2) { "  +$($G.sunucular.Count - 2)" }) } else { '' }
+    $ad.txtDns.Text = if ($bizim) { 'DNS  Google + Quad9' } elseif ($kopru -and -not $G.sunucular.Count) { 'KÖPRÜ AÇIK' } elseif ($G.sunucular.Count) { 'DNS  ' + (($G.sunucular | Select-Object -First 2) -join '  ') + $(if ($G.sunucular.Count -gt 2) { "  +$($G.sunucular.Count - 2)" }) } else { '' }
   }
 
   $satiriYaz = {
@@ -623,7 +1090,8 @@ function Show-Pencere {
     foreach ($site in $hangileri) {
       & $satiriYaz $site $null
       $ps = [powershell]::Create(); $ps.RunspacePool = $havuz
-      $null = $ps.AddScript($SiteKontrol.ToString()).AddArgument($site)
+      $null = $ps.AddScript($SiteKontrol.ToString()).AddArgument($site).AddArgument($KopruKod)
+      $null = $ps.AddArgument($(if (Test-KopruSitesi $site @(Get-KopruAlanlari)) { $KopruAdres } else { '' })).AddArgument([string[]]($DNS4 + $DNS6))
       $G.sira[$site] = 1 + [int]$G.sira[$site]
       $null = $G.isler.Add(@{ ps = $ps; h = $ps.BeginInvoke(); site = $site; no = $G.sira[$site] })
     }
@@ -667,10 +1135,14 @@ function Show-Pencere {
   $yetkiliBaslat = {
     param($islem)
     $arg = '-NoProfile -ExecutionPolicy Bypass -File "{0}" {1} -Sessiz' -f $PSCommandPath, $islem
+    if ($islem -eq 'Kopru') {   # köprü adresi kendisi sorduğu için DNS'i bozuk siteleri de açar
+      $kopruSiteleri = @($G.siteler | Where-Object { $G.hukum[$_] -in 'dpi', 'dns', 'kopruyok' })
+      if ($kopruSiteleri) { $arg += ' -Siteler ' + ($kopruSiteleri -join ',') }
+    }
     try { $G.surec = Start-Process powershell -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList $arg }
     catch { $G.mesaj = 'Yönetici izni verilmedi, hiçbir şey değişmedi.'; & $basligiGuncelle; return }
     $G.islem = $islem
-    & $basligiYaz 'AYARLANIYOR' $(if ($islem -eq 'Kur') { 'Temiz DNS ayarlanıyor…' } else { 'Eski DNS ayarı geri yükleniyor…' }) '#8C8E85' $true
+    & $basligiYaz 'AYARLANIYOR' $(switch ($islem) { 'Kur' { 'Temiz DNS ayarlanıyor…' } 'Kaldir' { 'Eski ayar geri yükleniyor…' } { $_ -like 'Baslangic*' } { 'Başlangıç ayarı değişiyor…' } default { 'Köprü kuruluyor…' } }) '#8C8E85' $true
   }
 
   $siteEkle = {
@@ -695,18 +1167,26 @@ function Show-Pencere {
         $biten = $true
         # Site listeden çıkmışsa ya da aynı site için daha yeni bir deneme varsa bu sonuç atılır.
         if (-not $G.satir[$is.site] -or $is.no -ne $G.sira[$is.site]) { continue }
-        if ($olgu) { $G.sunucular = @($olgu.sunucular) }
-        $G.hukum[$is.site] = Get-Hukum $olgu
+        if ($olgu -and -not $olgu.kopruVar) { $G.sunucular = @($olgu.sunucular) }
+        $G.hukum[$is.site] = Get-Hukum $olgu; $G.gunluk[$is.site] = @($olgu.gunluk | Where-Object { $_ })
         & $satiriYaz $is.site $G.hukum[$is.site]
       }
       if ($biten -and -not $G.isler.Count -and -not $G.surec) { & $basligiGuncelle }
       if ($G.surec -and $G.surec.HasExited) {
         $kod = -1; try { $kod = $G.surec.ExitCode } catch {}
         $G.surec = $null
-        $G.yeniKuruldu = ($G.islem -eq 'Kur' -and $kod -eq 0)
+        if ($G.islem -like 'Baslangic*') {
+          if ($kod -ne 0) { $G.mesaj = 'Başlangıç ayarı değiştirilemedi.' }
+          & $basligiGuncelle; return
+        }
+        $G.yeniKuruldu = ($G.islem -ne 'Kaldir' -and $kod -eq 0)
+        $G.sunucular = @()
+        if ($G.islem -eq 'Kopru' -and $kod -eq 0) { Start-Kopru }   # yönetici olarak değil, bu kullanıcıyla
         if ($kod -ne 0) {
           $G.mesaj = if ($kod -notin 1, 3) { 'Yönetici işlemi çalışmadı. Klasör ağ sürücüsündeyse yerel diske (ör. Masaüstü) taşıyıp tekrar dene.' }
-          elseif ($G.islem -eq 'Kaldir') { 'Bazı kartlar eski ayarına döndürülemedi. Yedekleri duruyor, tekrar dene.' }
+          elseif ($G.islem -eq 'Kaldir') { 'Eski ayara tam dönülemedi. Kayıtlar duruyor, tekrar dene.' }
+          elseif ($G.islem -ne 'Kur' -and $kod -eq 1) { 'Köprü kurulamadı, önceki ayarın duruyor. 53 ya da 443 kapısını kullanan başka bir program olabilir.' }
+          elseif ($G.islem -ne 'Kur') { "Köprü kurulamadı ve izi kaldı: 'Köprüyü kaldır, eski ayara dön'e bas." }
           elseif ($kod -eq 1) { 'Kurulamadı: yedek alınamadı ya da temiz DNS ile internete çıkılamadı. Ayarın değişmedi.' }
           else { "Kurulamadı ve önceki ayara tam dönülemedi. Yedek duruyor: 'Eski DNS ayarına dön'e bas." }
         }
@@ -718,7 +1198,8 @@ function Show-Pencere {
   $ad.btnKapat.Add_Click({ $w.Close() })
   $ad.btnAna.Add_Click({ & $yetkiliBaslat $G.durum.ana })
   $ad.btnIkincil.Add_Click({ & $yetkiliBaslat $G.durum.ikincil })
-  $ad.btnYenile.Add_Click({ $G.yeniKuruldu = $false; & $kontrolBaslat })
+  $ad.btnYenile.Add_Click({ $G.yeniKuruldu = $false; & $kopruyuUyandir; & $kontrolBaslat })
+  $ad.chkBaslat.Add_Click({ & $yetkiliBaslat $(if ($ad.chkBaslat.IsChecked) { 'BaslangicAc' } else { 'BaslangicKapat' }) })
   $ad.btnEkle.Add_Click({ & $siteEkle })
   $ad.btnDepo.Add_Click({ Start-Process $Depo })
   $ad.txtSite.Add_KeyDown({ if ($_.Key -eq 'Return') { & $siteEkle } })
@@ -728,13 +1209,16 @@ function Show-Pencere {
     })
   $ad.btnDiscord.Add_Click({
       Get-Process Discord -ErrorAction SilentlyContinue | Stop-Process -Force
-      $guncelleyici = Join-Path $env:LOCALAPPDATA 'Discord\Update.exe'
-      if (Test-Path $guncelleyici) { Start-Process $guncelleyici -ArgumentList '--processStart', 'Discord.exe' }
+      Start-Process $discordAcici -ArgumentList '--processStart', 'Discord.exe'
       $ad.btnDiscord.Visibility = 'Collapsed'
     })
-  $w.Add_ContentRendered({ & $kontrolBaslat; $zaman.Start() })
+  # Bilgisayarla başlamıyorsa ya da kapanmışsa, pencereyi açmak köprüyü başlatmaya yeter (yönetici izni gerekmez).
+  $kopruyuUyandir = { if ((Test-Path $KopruDosya) -and -not (Test-KopruCalisiyor)) { Start-Kopru } }
+  $w.Add_ContentRendered({ & $kopruyuUyandir; & $kontrolBaslat; $zaman.Start() })
   $w.Add_Closed({
       $zaman.Stop()
+      # Kurulum sürerken kapatıldıysa köprü yine de başlasın.
+      if ($G.surec -and $G.islem -eq 'Kopru' -and $G.surec.WaitForExit(30000) -and $G.surec.ExitCode -eq 0) { Start-Kopru }
       foreach ($is in @($G.isler)) { $null = $is.ps.BeginStop($null, $null) }
       $null = $havuz.BeginClose($null, $null)
     })
@@ -746,11 +1230,22 @@ function Show-Pencere {
 # ---------------------------------------------------------------- giriş
 
 function Start-Barkidpi {
-  if ($Islem -in 'Kur', 'Kaldir') {
+  if ($Islem -eq 'Sina') {   # Barkidpi.cmd pencereyi gizli açmadan önce sorar: Windows bu betiğe izin veriyor mu?
+    try { Add-Type -AssemblyName PresentationFramework -ErrorAction Stop; $null = [Windows.Visibility]::Visible; exit 0 } catch { exit 5 }
+  }
+  if ($Islem -eq 'KopruCalis') { Invoke-KopruCalis; exit 0 }
+  if ($Islem -in 'Kur', 'Kopru', 'Kaldir', 'BaslangicAc', 'BaslangicKapat') {
     # DNS ayarı yönetici izni ister: gerekirse kendini yönetici olarak yeniden açar.
     if (-not (Test-Yonetici)) {
-      $arg = '-NoProfile -ExecutionPolicy Bypass -File "{0}" {1}{2}' -f $PSCommandPath, $Islem, $(if ($Sessiz) { ' -Sessiz' })
-      try { $p = Start-Process powershell -Verb RunAs -Wait -PassThru -ArgumentList $arg; exit $p.ExitCode }
+      # Yönetici komutuna yalnızca alan adı biçimindeki siteler geçer.
+      $temizSiteler = @($Siteler -split ',' | ForEach-Object { ConvertTo-AlanAdi $_ } | Where-Object { $_ })
+      if ($Islem -eq 'Kopru' -and -not $temizSiteler) { Write-Host 'Site adresi böyle yazılır: ornek.com' -ForegroundColor Red; exit 1 }
+      $arg = '-NoProfile -ExecutionPolicy Bypass -File "{0}" {1}{2}{3}' -f $PSCommandPath, $Islem, $(if ($Sessiz) { ' -Sessiz' }), $(if ($temizSiteler) { ' -Siteler ' + ($temizSiteler -join ',') })
+      try {
+        $p = Start-Process powershell -Verb RunAs -Wait -PassThru -ArgumentList $arg
+        if ($p.ExitCode -eq 0 -and $Islem -eq 'Kopru') { Start-Kopru }
+        exit $p.ExitCode
+      }
       catch { Write-Host 'Yönetici izni verilmedi, hiçbir şey değişmedi.' -ForegroundColor Red; exit 2 }
     }
     # Aynı anda iki Kur/Kaldır yedeği karıştırmasın.
@@ -758,7 +1253,16 @@ function Start-Barkidpi {
     $bende = $false
     try { $bende = $kilit.WaitOne(0) } catch [Threading.AbandonedMutexException] { $bende = $true }
     if (-not $bende) { Write-Host 'Başka bir Barkidpi işlemi sürüyor.' -ForegroundColor Red; exit 1 }
-    $kod = if ($Islem -eq 'Kur') { Install-Barkidpi } else { Uninstall-Barkidpi }
+    $kod = 0
+    if ($Islem -eq 'Kaldir') {
+      $kod = [Math]::Max([int](Uninstall-Kopru), [int](Uninstall-Barkidpi))
+    } elseif ($Islem -like 'Baslangic*') {
+      if (Test-Path $KopruDosya) { try { Set-KopruBaslangic ($Islem -eq 'BaslangicAc') } catch { Write-Host $_.Exception.Message -ForegroundColor Red; $kod = 1 } }
+      else { Write-Host 'Köprü kurulu değil. DNS ayarı kalıcıdır, bilgisayarla başlaması gerekmez.' }
+    } elseif ($Islem -eq 'Kopru') {
+      $kod = Install-Kopru ($Siteler -split ',')
+      if ($kod -eq 0) { Write-Host 'Köprüyü başlatmak için Barkidpi penceresini bir kez aç (zaten çalışıyorsa gerekmez).' }
+    } else { $kod = Install-Barkidpi }
     $kilit.ReleaseMutex()
     if (-not $Sessiz) { $null = Read-Host "`nKapatmak için Enter'a bas" }
     exit $kod

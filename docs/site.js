@@ -129,32 +129,34 @@ if (kapak) {
   const pen = $('pen'), ana = $('pAna'), ikincil = $('pIkincil'), secim = $('secim');
   const DURUM = {
     engel: ['ENGEL VAR', "İnternet sağlayıcının DNS'i kırmızı sitelere sahte adres veriyor. Tek tıkla temiz DNS'e geç.", 'DNS engeli', '192.168.1.1'],
-    acik: ['AÇIK', 'Temiz DNS ayarlandı. Discord ya da tarayıcı açıksa tamamen kapatıp yeniden aç.', 'açılıyor', 'Google + Quad9'],
-    cozulemez: ['ÇÖZÜLEMİYOR', 'DNS temiz ama sarı sitelerle bağlantı kurulamıyor (SNI/DPI engeli ya da site kapalı). Barkidpi yalnızca DNS engelini aşar.', 'bağlantı engeli', '192.168.1.1'],
+    acik: ['AÇIK', 'Engel kalktı. Discord ya da tarayıcı açıksa tamamen kapatıp yeniden aç.', 'açılıyor', 'Google + Quad9'],
+    kopruEngel: ['ENGEL VAR', 'Sağlayıcın bağlantıyı kesiyor, DNS yetmez. Barkidpi yalnızca kırmızı siteler için küçük bir köprü açar.', 'bağlantı engeli, köprü açar', '192.168.1.1'],
+    kopruAcik: ['AÇIK', 'Engel kalktı. Discord ya da tarayıcı açıksa tamamen kapatıp yeniden aç.', 'açılıyor', '192.168.1.1'],
   };
-  let saat = [];
+  let saat = [], kopru = false;
   const yaz = (durum, baslik, aciklama, satir, dns) => {
     pen.dataset.durum = durum; $('pBaslik').textContent = baslik; $('pAciklama').textContent = aciklama;
     $('pSiteler').querySelectorAll('span').forEach(s => s.textContent = satir);
     if (dns) $('pDns').textContent = 'DNS  ' + dns;
   };
   const goster = d => {
-    saat.forEach(clearTimeout); saat = []; yaz(d, ...DURUM[d]);
-    ana.disabled = false; ana.hidden = d !== 'engel'; ikincil.hidden = d !== 'acik';
+    saat.forEach(clearTimeout); saat = []; yaz(d, ...DURUM[kopru ? (d === 'acik' ? 'kopruAcik' : 'kopruEngel') : d]);
+    ana.disabled = false; ana.hidden = d !== 'engel'; ikincil.hidden = d !== 'acik'; $('pKutu').hidden = !(kopru && d === 'acik');
+    ikincil.textContent = kopru ? 'Köprüyü kaldır, eski ayara dön' : 'Eski DNS ayarına dön';
   };
   const calistir = (metin, sonuc) => {
-    const odakta = pen.contains(document.activeElement); ana.disabled = true; ikincil.hidden = true;
+    const odakta = pen.contains(document.activeElement); ana.disabled = true; ikincil.hidden = true; $('pKutu').hidden = true;
     yaz('bekle', 'AYARLANIYOR', metin, $('pSiteler').querySelector('span').textContent);
     saat = [setTimeout(() => yaz('bekle', 'KONTROL EDİLİYOR', 'Siteler deneniyor…', 'deneniyor…'), 1300),
       setTimeout(() => { goster(sonuc); if (odakta && document.activeElement === document.body) (sonuc === 'acik' ? ikincil : ana).focus({ preventScroll: true }); }, 2400)];
   };
   ana.disabled = false; secim.hidden = false;
-  ana.addEventListener('click', () => calistir('Temiz DNS ayarlanıyor…', 'acik'));
-  ikincil.addEventListener('click', () => calistir('Eski DNS ayarı geri yükleniyor…', 'engel'));
+  ana.addEventListener('click', () => calistir(kopru ? 'Köprü kuruluyor…' : 'Temiz DNS ayarlanıyor…', 'acik'));
+  ikincil.addEventListener('click', () => calistir('Eski ayar geri yükleniyor…', 'engel'));
   secim.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
     secim.querySelectorAll('button').forEach(o => o.setAttribute('aria-pressed', o === b));
-    goster(b.dataset.tur === 'dns' ? 'engel' : 'cozulemez');
+    kopru = b.dataset.tur === 'kopru'; goster('engel');
   });
 
   /* ---------- indirme: telefonda link gönderilir (program Windows'ta çalışır) ---------- */

@@ -32,9 +32,90 @@ Bekle 'genel: cozulemez, dugme yok'    $null        (Get-GenelDurum 'acik', 'bag
 Bekle 'genel: internet yok'            'yok'        (Get-GenelDurum 'bilinmiyor', 'bilinmiyor' $false).kod
 Bekle 'genel: site listesi bos'        'yok'        (Get-GenelDurum @() $false).kod
 
+Bekle 'kopru denemesi tuttu'           'dpi'        (Get-Hukum ([pscustomobject]@{ sunucular = @('192.168.1.1'); refIp = $gercek; refTls = $false; cevaplar = @(); kopruYontem = 'kayit' }))
+Bekle 'kopru kurulu, aciliyor'         'acik'       (Get-Hukum ([pscustomobject]@{ kopruVar = $true; kopruAcik = $true }))
+Bekle 'kopru kurulu, cevap yok'        'kopruyok'   (Get-Hukum ([pscustomobject]@{ kopruVar = $true; kopruAcik = $false }))
+Bekle 'genel: dpi -> Kopru'            'Kopru'      (Get-GenelDurum 'dpi', 'baglanti' $false).ana
+Bekle 'genel: dpi ve dns -> kopru'     'Kopru'      (Get-GenelDurum 'dpi', 'dns' $false).ana
+Bekle 'genel: kopru acti, digeri acilmaz' 'acik'    (Get-GenelDurum 'acik', 'baglanti' $false $true).kod
+Bekle 'genel: kopru varken geri alinir' 'Kaldir'    (Get-GenelDurum 'acik', 'acik' $false $true).ikincil
+Bekle 'genel: kopru cevap vermiyor'    'Kopru'      (Get-GenelDurum 'kopruyok' $false $true).ana
+
 Bekle 'adres: link'                    'discord.com'    (ConvertTo-AlanAdi ' https://Discord.com/app?x=1 ')
 Bekle 'adres: alt alan'                'www.roblox.com' (ConvertTo-AlanAdi 'www.roblox.com.')
 Bekle 'adres: gecersiz'                $null            (ConvertTo-AlanAdi 'merhaba dunya')
+
+# ---------------------------------------------------------------- köprü (yalnızca bu bilgisayarın içinde)
+
+Add-Type -TypeDefinition $KopruKod
+# Sahte denetleyici: bağlantının ilk baytlarına bakar, kurala uyarsa keser, uymazsa sunucu gibi cevap verir.
+Add-Type -TypeDefinition @'
+using System; using System.Net; using System.Net.Sockets; using System.Text; using System.Threading;
+public class SahteDenetci {
+  TcpListener d; public volatile string Kural; public volatile int Kesilen;
+  public SahteDenetci(string ip) { d = new TcpListener(IPAddress.Parse(ip), 443); d.Start(); new Thread(Calis) { IsBackground = true }.Start(); }
+  void Calis() { while (true) { try { var c = d.AcceptTcpClient(); ThreadPool.QueueUserWorkItem(_ => Bak(c)); } catch { return; } } }
+  void Bak(TcpClient c) {
+    var b = new byte[65536]; int n = 0; var a = c.GetStream(); a.ReadTimeout = 300;
+    try { while (true) { int r = a.Read(b, n, b.Length - n); if (r <= 0) break; n += r; } } catch { }
+    int kayit = Math.Min(n, 5 + (b[3] << 8 | b[4]));
+    bool ad = Encoding.ASCII.GetString(b, 0, kayit).Contains("discord.com"), bolunmus = kayit < n;
+    if (Kural == "hep" || (Kural == "ad" && ad) || (Kural == "bolunmus" && bolunmus)) { Kesilen++; c.Client.LingerState = new LingerOption(true, 0); c.Close(); return; }
+    var y = Encoding.ASCII.GetBytes("\x16tamam"); a.Write(y, 0, y.Length); Thread.Sleep(200); c.Close();
+  }
+  public void Dur() { d.Stop(); }
+}
+'@
+function Merhaba([string]$ad) {   # en küçük geçerli TLS ClientHello
+  $a = [Text.Encoding]::ASCII.GetBytes($ad); $n = $a.Length
+  $uzanti = [byte[]](@(0, 23, 0, 0, 0, 0, 0, ($n + 5), 0, ($n + 3), 0, 0, $n) + $a + @(0, 43, 0, 3, 2, 3, 4))
+  $govde = [byte[]](@(3, 3) + @(1..32) + @(0) + @(0, 2, 19, 1) + @(1, 0) + @(0, $uzanti.Length) + $uzanti)
+  [byte[]](@(22, 3, 1, 0, ($govde.Length + 4), 1, 0, 0, $govde.Length) + $govde)
+}
+function Birlestir($parcalar) { [byte[]]@($parcalar | ForEach-Object { $_.Veri }) }
+function KayitlariAc([byte[]]$b) { $i = 0; $c = @(); while ($i -lt $b.Length) { $n = $b[$i + 3] * 256 + $b[$i + 4]; $c += $b[($i + 5)..($i + 4 + $n)]; $i += 5 + $n }; [byte[]]$c }
+$merhaba = Merhaba 'updates.discord.com'; $uz = 0
+$yer = [BarkidpiKopru]::AdYeri($merhaba, [ref]$uz)
+Bekle 'ilk paket: ad bulundu' 'updates.discord.com' ([Text.Encoding]::ASCII.GetString($merhaba, $yer, $uz))
+Bekle 'ilk paket: bozuk veri' (-1) ([BarkidpiKopru]::AdYeri([byte[]](22, 3, 1, 0, 200, 1, 0, 0, 9), [ref]$uz))
+foreach ($y in [BarkidpiKopru]::Yontemler) {
+  $p = [BarkidpiKopru]::Bol($merhaba, $y); $hepsi = Birlestir $p
+  Bekle "bolme ${y}: icerik ayni" ((KayitlariAc $merhaba) -join ' ') ((KayitlariAc $hepsi) -join ' ')
+  $butun = @($p | Where-Object { [Text.Encoding]::ASCII.GetString($_.Veri) -match 'discord' }).Count
+  Bekle "bolme ${y}: ad hicbir parcada butun degil" 0 $butun
+}
+
+$k = New-Object BarkidpiKopru('127.0.0.1', [int[]]@(0), [string[]]@('discord.com'), '')
+function Soru([string]$ad, [int]$tur) { [byte[]](@(7, 9, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0) + @($ad -split '\.' | ForEach-Object { $_.Length; [Text.Encoding]::ASCII.GetBytes($_) }) + @(0, 0, $tur, 0, 1)) }
+$c = $k.DnsCevabi((Soru 'gateway.Discord.com' 1))
+Bekle 'dns: bizim ad kopruye gider' '127.0.0.1' ($c[-4..-1] -join '.')
+Bekle 'dns: soru numarasi ayni'     '7 9'       ($c[0..1] -join ' ')
+Bekle 'dns: IPv6 sorusu bos'        '0 0'       ((@($k.DnsCevabi((Soru 'discord.com' 28)))[7], (@($k.DnsCevabi((Soru 'discord.com' 28)))[3] -band 15)) -join ' ')
+Bekle 'dns: yabanci ad reddedilir'  5           ($k.DnsCevabi((Soru 'google.com' 1))[3] -band 15)
+Bekle 'dns: benzer ad bizim degil'  $false      ($k.Bizim('sahtediscord.com'))
+Bekle 'dns: baska sinif'            $null       ($k.DnsCevabi([byte[]](@(Soru 'discord.com' 1)[0..27] + 3)))
+Bekle 'dns: bozuk paket'            $null       ($k.DnsCevabi([byte[]](1, 2, 3)))
+
+# Gerçek adres yerine sahte denetleyici: hangi yöntem tutuyor, tutan hatırlanıyor mu?
+$denetci = New-Object SahteDenetci '127.0.0.77'
+$ic = [Reflection.BindingFlags]'NonPublic,Instance'
+$kayitTuru = [BarkidpiKopru].GetNestedType('Kayit', 'NonPublic'); $kayit = [Activator]::CreateInstance($kayitTuru)
+$kayitTuru.GetField('Adresler').SetValue($kayit, [Net.IPAddress[]]@([Net.IPAddress]'127.0.0.77')); $kayitTuru.GetField('Bitis').SetValue($kayit, [datetime]::MaxValue)
+$sozluk = [BarkidpiKopru].GetField('adresler', $ic).GetValue($k)
+$null = $sozluk.GetType().GetMethod('TryAdd').Invoke($sozluk, @('discord.com', $kayit))
+$k.Basla(0)
+function Gecir([string]$ad) {
+  $c = New-Object Net.Sockets.TcpClient('127.0.0.1', $k.Kapi(0)); $c.ReceiveTimeout = 20000; $a = $c.GetStream()
+  $m = Merhaba $ad; $a.Write($m, 0, $m.Length); $b = New-Object byte[] 64
+  try { $n = $a.Read($b, 0, 64) } catch { $n = 0 }; $c.Close()
+  [Text.Encoding]::ASCII.GetString($b, 0, $n).Trim([char]22)
+}
+$denetci.Kural = 'ad';       Bekle 'kopru: ada bakan denetci asildi' 'tamam' (Gecir 'discord.com'); Bekle 'kopru: ilk yontem yetti' 'kayit 0' "$($k.Yontem) $($denetci.Kesilen)"
+$denetci.Kural = 'bolunmus'; Bekle 'kopru: ilk yontem kesilince ikincisi' 'tamam' (Gecir 'discord.com'); Bekle 'kopru: tutan hatirlandi' 'ters 1' "$($k.Yontem) $($denetci.Kesilen)"
+$null = Gecir 'discord.com'; Bekle 'kopru: sonraki baglanti bosa denemedi' 1 $denetci.Kesilen
+Bekle 'kopru: yabanci siteye aracilik yok' '' (Gecir 'example.com')
+$denetci.Kural = 'hep';      Bekle 'kopru: hicbiri tutmazsa kapanir' '' (Gecir 'discord.com'); Bekle 'kopru: dort yontem de denendi' 5 $denetci.Kesilen
+$k.Dur(); $denetci.Dur()
 
 # ---------------------------------------------------------------- yedekleme ve geri yükleme (sahte kartlarla)
 
@@ -150,6 +231,56 @@ Move-Item $YedekDosya "$YedekDosya.eski"   # yerine koyma yarıda kaldı: asıl 
 Bekle 'yarim kalan yazma, kaldir: kod' 0         (Uninstall-Barkidpi)
 Bekle 'yarim kalan yazma: asil ayar'   '1.1.1.1' $sahte.A.ipv4
 Bekle 'yarim kalan yazma: .eski kalmadi' $false  (Test-Path "$YedekDosya.eski")
+
+# ---------------------------------------------------------------- köprüyü kurma ve kaldırma (kayıt defteri ve ad kuralı sahte)
+
+Sifirla
+$KopruDosya = Join-Path $Klasor 'kopru.json'; $KopruBetik = Join-Path $Klasor 'Barkidpi.ps1'
+$KopruBaslangic = 'HKCU:\Software\BarkidpiTest'; $null = New-Item $KopruBaslangic -Force
+function Protect-Klasor { }   # yönetici ister; gerçek kurulumda denenir
+$tablo = @{}; $kurallar = @(); $kuralBozuk = $false; $silmeBozuk = $false
+function Get-AdKurali { @($tablo.Keys) }
+function Add-AdKurali($alanlar) { if ($kuralBozuk) { throw 'kural yazılamadı' }; $tablo[[string][guid]::NewGuid()] = @($alanlar); $script:kurallar = @($tablo.Values | ForEach-Object { $_ }) }
+function Remove-AdKurali($adlar) { if ($silmeBozuk) { throw 'kural silinemedi' }; foreach ($a in $adlar) { $tablo.Remove($a) }; $script:kurallar = @($tablo.Values | ForEach-Object { $_ }) }
+
+$PSCommandPathAsil = Join-Path $PSScriptRoot 'Barkidpi.ps1'
+Bekle 'kopru kur: kod'                 0         (Install-Kopru 'discord.com')
+Bekle 'kopru kur: discord ailesi'      $true     (($kurallar -contains 'discord.gg') -and ($kurallar -contains 'discord.media'))
+Bekle 'kopru kur: baslangicta acilir'  $true     (Test-KopruBaslangic)
+Set-KopruBaslangic $false
+Bekle 'baslangic kapatildi'            $false    (Test-KopruBaslangic)
+Set-KopruBaslangic $false
+$null = Install-Kopru 'discord.com'
+Bekle 'baslangic: yeniden kurunca kapali kalir' $false (Test-KopruBaslangic)
+Set-KopruBaslangic $true
+Bekle 'baslangic: komut dogru betik'   $true     (Get-ItemProperty $KopruBaslangic).Barkidpi.EndsWith("-File `"$KopruBetik`" KopruCalis")
+Bekle 'kopru kur: betik kopyasi ayni'  (Get-FileHash $PSCommandPathAsil).Hash (Get-FileHash $KopruBetik).Hash
+Bekle 'kopru: ikinci site eklenir'     0         (Install-Kopru 'https://roblox.com/x')
+Bekle 'kopru: eskiler durur'           $true     (($kurallar -contains 'roblox.com') -and ($kurallar -contains 'discord.com'))
+Bekle 'kopru: tek kural kalir'         1         $tablo.Count
+$kuralBozuk = $true
+Bekle 'guncelleme basarisiz: kod'      1         (Install-Kopru 'ornek.com')
+Bekle 'guncelleme basarisiz: eski kopru duruyor' $true ((Test-Path $KopruDosya) -and $tablo.Count -eq 1 -and ($kurallar -contains 'roblox.com') -and -not ((Get-KopruAlanlari) -contains 'ornek.com'))
+$kuralBozuk = $false
+Bekle 'kopru: alt alan adi bizim'      $true     (Test-KopruSitesi 'www.roblox.com' (Get-KopruAlanlari))
+Bekle 'kopru: gecersiz site'           1         (Install-Kopru '"; calc')
+$silmeBozuk = $true
+Bekle 'kopru kaldir: kural silinemedi' 1         (Uninstall-Kopru)
+Bekle 'kural kaldiysa kopru durur'     $true     ((Test-Path $KopruDosya) -and (Test-KopruBaslangic))
+$silmeBozuk = $false
+Bekle 'kopru kaldir: kod'              0         (Uninstall-Kopru)
+Bekle 'kopru kaldir: iz yok'           $false    ((Test-Path $KopruDosya) -or (Test-Path $KopruBetik) -or (Test-KopruBaslangic) -or $kurallar.Count)
+if (-not (Test-KopruCalisiyor)) {
+  $dolu = New-Object Net.Sockets.TcpListener([Net.IPAddress]$KopruAdres, 443); $dolu.ExclusiveAddressUse = $true; $dolu.Start()
+  Bekle 'baska program 443te: kopru sanilmaz' $false (Test-KopruCalisiyor)
+  Bekle 'kapi dolu: kod'               1         (Install-Kopru 'discord.com')
+  Bekle 'kapi dolu: ad kurali yok'     0         $kurallar.Count
+  $dolu.Stop()
+}
+$kuralBozuk = $true
+Bekle 'kopru kurulamadi: kod'          1         (Install-Kopru 'discord.com')
+Bekle 'kopru kurulamadi: iz yok'       $false    ((Test-Path $KopruDosya) -or (Test-KopruBaslangic))
+Remove-Item $KopruBaslangic -Recurse
 
 Sifirla
 if ($hata) { "$hata test kaldi"; exit 1 }
