@@ -34,8 +34,9 @@ Barkidpi önce hangisi olduğuna bakar. İlkinde temiz DNS ayarlar, ikincisinde 
 
 Geri almak için aynı pencerede **Eski DNS ayarına dön** (köprü kuruluysa **Köprüyü kaldır, eski ayara dön**).
 
-**Bilgisayarla başlat** kutusu köprü içindir ve açık gelir. Kapatırsan bilgisayarı açtığında Discord, Barkidpi'yi bir kez açana kadar açılmaz.
-DNS ayarında bu kutuya gerek yoktur: ayar kalıcıdır, program açık durmaz.
+**Bilgisayarla başlat** kutusunu istediğin an açıp kapatırsın.
+- Köprü kuruluysa açık gelir; köprü arka planda, penceresiz başlar. Kapatırsan bilgisayarı açtığında Discord, Barkidpi'yi bir kez açana kadar açılmaz.
+- Yalnızca DNS ayarlıysa kapalı gelir, çünkü ayar kalıcıdır. Açarsan bilgisayar açılınca Barkidpi penceresi de açılır.
 
 Windows 11'de denendi. Windows 10'da çalışması beklenir ama denenmedi.
 
@@ -78,7 +79,7 @@ Köprü bu ilk paketi, ad tek parçada görünmeyecek biçimde bölüp yollar; s
 
 - Windows'un ad kurallarına (NRPT) tek kural ekler: yalnızca Discord'un alan adları ve seçtiğin siteler köprüye sorulur.
 - Programın bir kopyasını ve ayarını `C:\ProgramData\Barkidpi` klasörüne koyar; bu klasöre yalnızca yönetici yazabilir.
-- Windows'un başlangıç listesine `Barkidpi` kaydını ekler (kutuyu kapatırsan siler).
+- Windows'un başlangıç listesine `Barkidpi` kaydını ekler (kutuyu kapatırsan siler). Köprü yokken kutuyu açarsan kayıt yalnızca senin kullanıcına yazılır.
 - Kaldırınca üçü de silinir. Tutan yöntemin adı `%APPDATA%\Barkidpi\yontem.txt` dosyasında kalır.
 
 ## Nereye bağlanır

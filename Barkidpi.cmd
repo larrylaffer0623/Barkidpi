@@ -7,7 +7,7 @@ if not exist "%~dp0Barkidpi.ps1" (
   exit /b 1
 )
 if "%~1"=="" (
-  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0Barkidpi.ps1" Sina
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0Barkidpi.ps1" Pencere
   if errorlevel 1 (
     echo.
     echo Barkidpi acilamadi: Windows bu bilgisayarda PowerShell betiklerini kisitliyor.
@@ -15,7 +15,6 @@ if "%~1"=="" (
     pause
     exit /b 5
   )
-  start "" powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0Barkidpi.ps1"
 ) else (
   powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0Barkidpi.ps1" %*
 )

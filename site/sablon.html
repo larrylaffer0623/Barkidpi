@@ -44,7 +44,7 @@
   </div>
 
   <section class="astar" aria-labelledby="ici">
-    <div class="basili" aria-hidden="true">{{KOD ps1 399-493}}</div>
+    <div class="basili" aria-hidden="true">{{KOD ps1 400-494}}</div>
     <div class="ic">
       <h2 id="ici" tabindex="-1">Bana güvenme, <br>koda bak.</h2>
       <p class="giris">Aşağıdaki satırlar indireceğin zip'in içindeki dosyadan. Sorunu seç, cevabı veren satırları gör. Koyu yazılı satırlar kodun içindeki Türkçe notlardır.</p>
@@ -52,45 +52,45 @@
       <div class="sorular" id="sorular">
         <details name="soru" open><summary>Neyi değiştiriyor?</summary><div class="cevap">
           <p>Engel DNS'teyse bağlı ağ kartlarının DNS adresini: Google'ın (8.8.8.8) ve Quad9'un (9.9.9.9) adreslerini yazar. Bağlantı kesiliyorsa DNS'ine dokunmaz; Windows'a "yalnızca bu siteleri köprüye sor" diyen tek bir kural ekler. İkisi de geri alınır.</p>
-          {{KOD ps1 26-27,72-75,478-480}}
-          <p class="git"><a href="kod.html#L478">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L478-L480">GitHub'da gör</a></p></div></details>
+          {{KOD ps1 26-27,73-76,479-481}}
+          <p class="git"><a href="kod.html#L479">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L479-L481">GitHub'da gör</a></p></div></details>
         <details name="soru"><summary>Köprü ne, şifremi görür mü?</summary><div class="cevap">
           <p>Görmez. Bir siteye bağlanırken yollanan ilk pakette site adı açık yazar; engel o ada bakar. Köprü yalnızca bu ilk paketi, ad bütün görünmesin diye böler. Gerisini açmadan aktarır: şifreyi çözecek anahtar onda yok, sertifika da kurmaz.</p><p>Köprüden yalnızca Discord ve seçtiğin siteler geçer. Oyunların, indirmelerin köprüye uğramaz.</p>
-          {{KOD ps1 365-376,459-463}}
-          <p class="git"><a href="kod.html#L365">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L365-L376">GitHub'da gör</a></p></div></details>
+          {{KOD ps1 366-377,460-464}}
+          <p class="git"><a href="kod.html#L366">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L366-L377">GitHub'da gör</a></p></div></details>
         <details name="soru"><summary>Bilgisayarla başlıyor mu?</summary><div class="cevap">
-          <p>Yalnızca köprü kurulduysa. Windows'un kendi başlangıç listesine yazılır, Görev Yöneticisi'nde de görürsün. Penceredeki "Bilgisayarla başlat" kutusundan kapatırsın; o zaman Discord için önce Barkidpi'yi açman gerekir. Yalnızca DNS ayarı yapıldıysa arka planda çalışan bir şey yoktur.</p>
-          {{KOD ps1 482-490}}
-          <p class="git"><a href="kod.html#L482">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L482-L490">GitHub'da gör</a></p></div></details>
+          <p>Sen istersen. Penceredeki "Bilgisayarla başlat" kutusunu açıp kapatırsın; kayıt Windows'un kendi başlangıç listesindedir, Görev Yöneticisi'nde de görürsün.</p><p>Köprü kurulduysa kutu açık gelir, köprü penceresiz başlar; kapatırsan Discord için önce Barkidpi'yi açman gerekir. Yalnızca DNS ayarı yapıldıysa kapalı gelir: ayar zaten kalıcı, arka planda çalışan bir şey yok. Açarsan bilgisayar açılınca yalnızca pencere açılır.</p>
+          {{KOD ps1 483-492}}
+          <p class="git"><a href="kod.html#L483">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L483-L492">GitHub'da gör</a></p></div></details>
         <details name="soru"><summary>Eski ayarım ne oluyor?</summary><div class="cevap">
           <p>Önce yedeği alınır. Yedek yazılamazsa program durur, hiçbir şeyi değiştirmez.</p>
-          {{KOD ps1 137-139,152-156}}
-          <p class="git"><a href="kod.html#L137">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L137-L156">GitHub'da gör</a></p></div></details>
+          {{KOD ps1 138-140,153-157}}
+          <p class="git"><a href="kod.html#L138">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L138-L157">GitHub'da gör</a></p></div></details>
         <details name="soru"><summary>İnternetim giderse?</summary><div class="cevap">
           <p>DNS'i değiştirdikten sonra program yeni ayarla internete çıkmayı dener. Çıkamazsa önceki ayarını kendisi geri yazar. Geri yazamadığı kart olursa pencere bunu söyler, yedek de durur.</p>
-          {{KOD ps1 166-175}}
-          <p class="git"><a href="kod.html#L166">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L166-L182">GitHub'da gör</a></p></div></details>
+          {{KOD ps1 167-176}}
+          <p class="git"><a href="kod.html#L167">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L167-L183">GitHub'da gör</a></p></div></details>
         <details name="soru"><summary>Nereye bağlanıyor?</summary><div class="cevap">
           <p>Programın bağlandığı yerler bunlar. İlk ikisi siteleri her denediğinde olur: pencere açılınca, Yenile deyince, site ekleyince, ayar değişince.</p>
           <ul><li>Listendeki sitelere, bağlantı kuruluyor mu diye. Sayfayı açmaz.</li><li>Bilgisayarında ayarlı DNS sunucularına ve Google'a (dns.google, olmazsa 8.8.8.8), sitenin adresini sormak için.</li><li>Köprü çalışırken köprüden geçen sitelere. Adreslerini Google'a (8.8.8.8), olmazsa Cloudflare'a (1.1.1.1) şifreli sorar.</li><li>DNS'i ayarladıktan sonra bir kez Windows'un kendi bağlantı testi sayfasına.</li><li>GitHub sayfasına, yalnızca penceredeki GitHub yazısına basarsan.</li></ul>
-          {{KOD ps1 94,326,657,1204}}
-          <p class="git"><a href="kod.html#L657">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L657-L657">GitHub'da gör</a></p></div></details>
+          {{KOD ps1 95,327,665,1221}}
+          <p class="git"><a href="kod.html#L665">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L665-L665">GitHub'da gör</a></p></div></details>
         <details name="soru"><summary>Neden yönetici izni istiyor?</summary><div class="cevap">
           <p>Windows, DNS ayarını ve ad kurallarını izinsiz değiştirtmez. Pencere izinsiz açılır; izin ancak düğmeye bastığında istenir. "Hayır" dersen hiçbir şey değişmez. Köprünün kendisi yönetici olarak çalışmaz.</p>
-          {{KOD ps1 1241-1245}}
-          <p class="git"><a href="kod.html#L1241">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L1241-L1245">GitHub'da gör</a></p></div></details>
+          {{KOD ps1 1261-1265}}
+          <p class="git"><a href="kod.html#L1261">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L1261-L1265">GitHub'da gör</a></p></div></details>
         <details name="soru"><summary>"Bypass" ve "Hidden" ne?</summary><div class="cevap">
           <p>İkisi de virüslerde görülen sözcükler, sorman doğru. Windows bu tür dosyaları varsayılan olarak çalıştırmaz; <strong>Bypass</strong> yalnızca o açılış için izin verir, bilgisayarın genel ayarına dokunmaz. <strong>Hidden</strong> arkadaki siyah komut penceresini gizler. Köprü de aynı iki sözcükle, penceresiz çalışır.</p>
-          {{KOD cmd 9-18}}
-          <p class="git"><a href="kod.html#C9">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.cmd#L9-L18">GitHub'da gör</a></p></div></details>
+          {{KOD ps1 569-573}}
+          <p class="git"><a href="kod.html#L569">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L569-L573">GitHub'da gör</a></p></div></details>
         <details name="soru"><summary>Discord'u neden kapatıyor?</summary><div class="cevap">
           <p>Kendiliğinden kapatmaz. Engel kalktığında Discord açıksa "Discord'u yeniden başlat" diye bir yazı çıkar; ona basarsan Discord'u kapatıp açar, eski adresi unutsun diye.</p>
-          {{KOD ps1 1210-1214}}
-          <p class="git"><a href="kod.html#L1210">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L1210-L1214">GitHub'da gör</a></p></div></details>
+          {{KOD ps1 1227-1231}}
+          <p class="git"><a href="kod.html#L1227">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L1227-L1231">GitHub'da gör</a></p></div></details>
         <details name="soru"><summary>Nasıl geri alırım?</summary><div class="cevap">
           <p>Pencerede "Eski DNS ayarına dön"e basarsın; köprü kuruluysa yazı "Köprüyü kaldır, eski ayara dön" olur. Yedekteki DNS karta geri yazılır; köprünün kuralı, başlangıç kaydı ve dosyaları silinir.</p><p>Kart o an takılı değilse DNS ayarı saklanır; takınca klasörde komut satırı açıp <strong>.\Barkidpi.cmd Kaldir</strong> yazarsın, pencerede bunun düğmesi yok.</p>
-          {{KOD ps1 82-88,545-552}}
-          <p class="git"><a href="kod.html#L82">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L82-L88">GitHub'da gör</a></p></div></details>
+          {{KOD ps1 83-89,550-557}}
+          <p class="git"><a href="kod.html#L83">Dosyada yerini gör</a><a href="{{BLOB}}/Barkidpi.ps1#L83-L89">GitHub'da gör</a></p></div></details>
       </div>
 
       <div class="hepsi"><p>Bu parçalar yetmediyse dosyanın tamamı burada. Kod okumayı bilmiyorsan kopyalayıp istediğin yapay zekâya sorabilirsin.</p><a class="d koyuD" href="kod.html">{{SATIR}} satırın hepsini aç</a></div>

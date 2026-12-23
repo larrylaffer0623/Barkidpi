@@ -11,17 +11,17 @@
   Kullanım: Barkidpi.cmd'ye çift tıkla (pencere açılır).
   Komutla:  Barkidpi.ps1 Kur | Kopru | Kaldir | Durum  [-Sessiz] [-Siteler a.com,b.com]
             (Kur: DNS, Kopru: köprü. BaslangicAc | BaslangicKapat: köprü bilgisayarla başlasın mı.
-             KopruCalis ve Sina'yı program kendisi kullanır.)
+             Pencere, Baslat ve KopruCalis'i program kendisi kullanır.)
             Çıkış kodu: 0 başarılı, 1 başarısız (ayar değişmedi), 2 yönetici izni verilmedi,
             3 başarısız ve önceki ayara tam dönülemedi (Kaldir çalıştır).
 #>
 param(
-  [ValidateSet('', 'Kur', 'Kopru', 'Kaldir', 'BaslangicAc', 'BaslangicKapat', 'Durum', 'KopruCalis', 'Sina')][string]$Islem = '',
+  [ValidateSet('', 'Kur', 'Kopru', 'Kaldir', 'BaslangicAc', 'BaslangicKapat', 'Durum', 'Pencere', 'Baslat', 'KopruCalis')][string]$Islem = '',
   [switch]$Sessiz,  # sonda "Enter'a bas" diye beklemesin
   [string]$Siteler = 'discord.com'   # köprüden geçecek siteler, virgülle
 )
 
-$Surum = '3.0'
+$Surum = '3.1'
 $Depo = 'https://github.com/larrylaffer0623/Barkidpi'
 $DNS4 = @('8.8.8.8', '9.9.9.9')                      # Google, Quad9
 $DNS6 = @('2001:4860:4860::8888', '2620:fe::fe')
@@ -34,7 +34,8 @@ $KopruAdres = '127.0.0.53'                                   # yalnızca bu bilg
 $KopruKapilar = @(443, 2053, 2083, 2087, 2096, 8443)         # 443 dışındakiler Discord'un ses sunucusu bağlantıları
 $KopruDosya = Join-Path $Klasor 'kopru.json'                 # varsa köprü kurulu; silinince köprü kendini kapatır
 $KopruBetik = Join-Path $Klasor 'Barkidpi.ps1'
-$KopruBaslangic = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+$KopruBaslangic = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'     # köprü: ad kuralı herkesi etkiler, her oturumda başlar
+$PencereBaslangic = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'   # köprü yoksa: isteyen kullanıcıda pencere açılır
 $YontemDosya = Join-Path $env:APPDATA 'Barkidpi\yontem.txt'  # bu hatta tutan yöntem
 $DiscordAlanlari = @('discord.com', 'discord.gg', 'discord.media', 'discordapp.com', 'discordapp.net', 'discordsays.com')
 
@@ -481,12 +482,13 @@ function Add-AdKurali([string[]]$alanlar) {
 
 # Bilgisayarla başlama: Windows'un kendi başlangıç listesi (Görev Yöneticisi > Başlangıç'ta da görünür).
 # Oturum açılınca normal kullanıcı olarak başlar (yönetici değil).
-function Test-KopruBaslangic { [bool](Get-ItemProperty $KopruBaslangic).PSObject.Properties['Barkidpi'] }
-function Set-KopruBaslangic([bool]$acik) {
+function Test-Baslangic([string]$yer = $KopruBaslangic) { [bool](Get-ItemProperty $yer -ErrorAction SilentlyContinue).Barkidpi }
+function Set-Baslangic([bool]$acik, [string]$yer = $KopruBaslangic, [string]$betik = $KopruBetik) {
   if ($acik) {
-    New-ItemProperty $KopruBaslangic -Name Barkidpi -PropertyType String -Force -ErrorAction Stop -Value (
-      'powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" KopruCalis' -f $KopruBetik) | Out-Null
-  } elseif (Test-KopruBaslangic) { Remove-ItemProperty $KopruBaslangic -Name Barkidpi -ErrorAction Stop }
+    if (-not (Test-Path $yer)) { $null = New-Item $yer -ErrorAction Stop }
+    New-ItemProperty $yer -Name Barkidpi -PropertyType String -Force -ErrorAction Stop -Value (
+      'powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" Baslat' -f $betik) | Out-Null
+  } elseif (Test-Baslangic $yer) { Remove-ItemProperty $yer -Name Barkidpi -ErrorAction Stop }
 }
 
 # Klasördeki betik her oturumda çalışır: yalnızca yönetici yazabilsin, öbür kullanıcılar okusun.
@@ -495,6 +497,12 @@ function Protect-Klasor {
   $izin = New-Object Security.AccessControl.DirectorySecurity
   $izin.SetSecurityDescriptorSddlForm('O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;RC;;;OW)')   # OW: dosyanın sahibi de izin değiştiremesin
   Set-Acl $Klasor $izin -ErrorAction Stop
+}
+
+function Copy-KopruBetik {
+  if ($PSCommandPath -eq $KopruBetik) { return }
+  if (Test-Path $KopruBetik) { Remove-Item $KopruBetik -Force -ErrorAction Stop }   # üzerine yazılırsa eski sahibi kalır
+  Copy-Item $PSCommandPath $KopruBetik -ErrorAction Stop
 }
 
 function Initialize-KopruKod { if (-not ('BarkidpiKopru' -as [type])) { Add-Type -TypeDefinition $KopruKod -ErrorAction Stop } }
@@ -514,18 +522,15 @@ function Install-Kopru([string[]]$siteler) {
   $alanlar = @(Get-KopruAlanlari) + $alanlar
   if ($alanlar | Where-Object { Test-KopruSitesi $_ $DiscordAlanlari }) { $alanlar += $DiscordAlanlari }
   $alanlar = @($alanlar | Select-Object -Unique)
-  $baslasin = -not (Test-Path $KopruDosya) -or (Test-KopruBaslangic)   # kullanıcı kapattıysa kapalı kalır
+  $baslasin = -not (Test-Path $KopruDosya) -or (Test-Baslangic)   # kullanıcı kapattıysa kapalı kalır
   $vardi = [bool](Get-KopruAlanlari); $onceki = $null
   try {
     $onceki = @(Get-AdKurali)
     Test-KopruAcilir $alanlar
     New-Item -ItemType Directory -Force $Klasor -ErrorAction Stop | Out-Null
     Protect-Klasor
-    if ($PSCommandPath -ne $KopruBetik) {
-      if (Test-Path $KopruBetik) { Remove-Item $KopruBetik -Force -ErrorAction Stop }   # üzerine yazılırsa eski sahibi kalır
-      Copy-Item $PSCommandPath $KopruBetik -ErrorAction Stop
-    }
-    Set-KopruBaslangic $baslasin
+    Copy-KopruBetik
+    Set-Baslangic $baslasin
     # Yeni kural ve ayar yerine oturmadan eskisi silinmez.
     Add-AdKurali $alanlar
     @{ alanlar = $alanlar; surum = $Surum } | ConvertTo-Json | Set-Content "$KopruDosya.yeni" -Encoding UTF8 -ErrorAction Stop
@@ -548,7 +553,7 @@ function Uninstall-Kopru {
   try { Remove-AdKurali (Get-AdKurali) } catch { $tamam = $false; Write-Host "Ad kuralı silinemedi: $($_.Exception.Message)" -ForegroundColor Red }
   if ($tamam) {
     try {
-      Set-KopruBaslangic $false
+      Set-Baslangic $false
       foreach ($x in $KopruDosya, $KopruBetik) { if (Test-Path $x) { Remove-Item $x -Force -ErrorAction Stop } }
     } catch { $tamam = $false; Write-Host "Köprü dosyaları silinemedi: $($_.Exception.Message)" -ForegroundColor Red }
   }
@@ -561,9 +566,12 @@ function Test-KopruCalisiyor {
   -not ($KopruKapilar | Where-Object { "${KopruAdres}:$_" -notin $dinlenen })   # hepsi birden ancak köprünündür
 }
 
-function Start-Kopru {
-  Start-Process powershell -WindowStyle Hidden -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}" KopruCalis' -f $KopruBetik)
+# PowerShell'i komut penceresi görünmeden açar. powershell.exe'nin kendi "-WindowStyle Hidden" seçeneği yetmez:
+# Windows Terminal pencereyi o seçenek okunmadan açar ve açık bırakır.
+function Start-Gizli([string]$betik, [string]$is) {
+  Start-Process powershell -WindowStyle Hidden -ErrorAction Stop -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -File "{0}" {1}' -f $betik, $is)
 }
+function Start-Kopru { Start-Gizli $KopruBetik 'KopruCalis' }
 
 # Arka planda çalışan köprü. Ayar dosyası silinince ya da değişince kendini kapatır.
 function Invoke-KopruCalis {
@@ -768,7 +776,7 @@ function Show-Durum {
   Write-Host "Barkidpi v$Surum"
   Write-Host "  Temiz DNS: $(if (Test-Path $YedekDosya) { 'KURULU' } else { 'kurulu değil' })"
   Write-Host "  Köprü:     $(if ($alanlar) { 'KURULU (' + ($alanlar -join ', ') + ')' } else { 'kurulu değil' })"
-  if ($alanlar) { Write-Host "             $(if (Test-KopruCalisiyor) { 'çalışıyor' } else { 'ÇALIŞMIYOR' }), bilgisayarla başlama $(if (Test-KopruBaslangic) { 'açık' } else { 'kapalı' })" }
+  if ($alanlar) { Write-Host "             $(if (Test-KopruCalisiyor) { 'çalışıyor' } else { 'ÇALIŞMIYOR' }), bilgisayarla başlama $(if (Test-Baslangic) { 'açık' } else { 'kapalı' })" }
   $renk = @{ acik = 'Green'; dns = 'Red'; dpi = 'Red'; mudahale = 'Yellow'; baglanti = 'Yellow'; kopruyok = 'Yellow'; bilinmiyor = 'DarkGray' }
   $kodlar = foreach ($site in Get-Siteler) {
     $o = & $SiteKontrol $site $KopruKod $(if (Test-KopruSitesi $site $alanlar) { $KopruAdres }) ($DNS4 + $DNS6)
@@ -1033,7 +1041,7 @@ function Show-Pencere {
   # Pencerenin değişen durumu. İşleyiciler bu tabloyu değiştirir (kapsam sorunu olmasın).
   $G = @{
     siteler = [Collections.ArrayList]@(Get-Siteler); satir = @{}; hukum = @{}; gunluk = @{}; sunucular = @()
-    isler = [Collections.ArrayList]@(); sira = @{}; surec = $null; islem = $null; durum = $null; mesaj = $null; yeniKuruldu = $false
+    isler = [Collections.ArrayList]@(); sira = @{}; surec = $null; islem = $null; durum = $null; mesaj = $null; yeniKuruldu = $false; tekrar = 0; sonDeneme = Get-Date
   }
   $havuz = [runspacefactory]::CreateRunspacePool(1, 6); $havuz.Open()
   $nabiz = New-Object Windows.Media.Animation.DoubleAnimation(1, 0.25, [TimeSpan]::FromMilliseconds(650))
@@ -1060,11 +1068,12 @@ function Show-Pencere {
     if ($d.kod -eq 'cozulemez' -and $tutmayan) { $aciklama += "`n" + (($G.gunluk[$tutmayan] -replace ('^' + [regex]::Escape($tutmayan) + ' ')) -join ' · ') }
     & $basligiYaz $d.baslik $aciklama $renk[$d.kod] $false
     $ad.btnAna.IsEnabled = $true; $ad.btnIkincil.IsEnabled = $true; $ad.btnYenile.IsEnabled = $true
-    # Köprü çalışan bir programdır, başlaması gerekir; DNS ise Windows'un kendi ayarıdır, kalıcıdır.
-    $ad.chkBaslat.Visibility = if ($kopru -or (Test-Path $YedekDosya)) { 'Visible' } else { 'Collapsed' }
-    $ad.chkBaslat.IsEnabled = $kopru
-    $ad.chkBaslat.IsChecked = -not $kopru -or (Test-KopruBaslangic)
-    $ad.chkBaslat.Content = 'Bilgisayarla başlat' + $(if (-not $kopru) { ' (gerekmez, DNS ayarı kalıcı)' } elseif (-not $ad.chkBaslat.IsChecked) { " (kapalı: önce Barkidpi'yi aç)" })
+    # Köprü çalışan bir programdır, başlaması gerekir. DNS kalıcıdır: orada kutu yalnızca pencereyi açar, isteyene.
+    $pencereBaslar = Test-Baslangic $PencereBaslangic
+    $ad.chkBaslat.Visibility = if ($kopru -or $pencereBaslar -or (Test-Path $YedekDosya)) { 'Visible' } else { 'Collapsed' }
+    $ad.chkBaslat.IsEnabled = $true
+    $ad.chkBaslat.IsChecked = $pencereBaslar -or ($kopru -and (Test-Baslangic))
+    $ad.chkBaslat.Content = 'Bilgisayarla başlat' + $(if (-not $kopru) { ' (isteğe bağlı, DNS ayarı zaten kalıcı)' } elseif (-not $ad.chkBaslat.IsChecked) { " (kapalı: önce Barkidpi'yi aç)" })
     $ad.btnAna.Visibility = if ($d.ana) { 'Visible' } else { 'Collapsed' }
     if ($d.ana) { $ad.btnAna.Content = if ($kodlar -contains 'kopruyok') { 'Köprüyü yeniden başlat' } else { $dugmeYazisi[$d.ana] } }
     $ad.btnIkincil.Visibility = if ($d.ikincil) { 'Visible' } else { 'Collapsed' }
@@ -1171,7 +1180,9 @@ function Show-Pencere {
         $G.hukum[$is.site] = Get-Hukum $olgu; $G.gunluk[$is.site] = @($olgu.gunluk | Where-Object { $_ })
         & $satiriYaz $is.site $G.hukum[$is.site]
       }
-      if ($biten -and -not $G.isler.Count -and -not $G.surec) { & $basligiGuncelle }
+      if ($biten -and -not $G.isler.Count -and -not $G.surec) { & $basligiGuncelle; $G.sonDeneme = Get-Date }
+      # Bilgisayar yeni açıldıysa ağ geç gelir: bağlantı yoksa birkaç kez kendisi yeniden dener.
+      if ($G.durum.kod -eq 'yok' -and -not $G.isler.Count -and -not $G.surec -and $G.tekrar -lt 6 -and $G.sonDeneme.AddSeconds(8) -lt (Get-Date)) { $G.tekrar++; & $kontrolBaslat }
       if ($G.surec -and $G.surec.HasExited) {
         $kod = -1; try { $kod = $G.surec.ExitCode } catch {}
         $G.surec = $null
@@ -1199,7 +1210,13 @@ function Show-Pencere {
   $ad.btnAna.Add_Click({ & $yetkiliBaslat $G.durum.ana })
   $ad.btnIkincil.Add_Click({ & $yetkiliBaslat $G.durum.ikincil })
   $ad.btnYenile.Add_Click({ $G.yeniKuruldu = $false; & $kopruyuUyandir; & $kontrolBaslat })
-  $ad.chkBaslat.Add_Click({ & $yetkiliBaslat $(if ($ad.chkBaslat.IsChecked) { 'BaslangicAc' } else { 'BaslangicKapat' }) })
+  $ad.chkBaslat.Add_Click({
+      $acik = [bool]$ad.chkBaslat.IsChecked; $kopru = Test-Path $KopruDosya
+      if (-not $kopru -or -not $acik) {   # kullanıcının kendi listesi: yönetici izni gerekmez
+        try { Set-Baslangic $acik $PencereBaslangic $PSCommandPath } catch { $G.mesaj = 'Başlangıç ayarı değiştirilemedi.' }
+      }
+      if ($kopru -and $acik -ne (Test-Baslangic)) { & $yetkiliBaslat $(if ($acik) { 'BaslangicAc' } else { 'BaslangicKapat' }) } else { & $basligiGuncelle }
+    })
   $ad.btnEkle.Add_Click({ & $siteEkle })
   $ad.btnDepo.Add_Click({ Start-Process $Depo })
   $ad.txtSite.Add_KeyDown({ if ($_.Key -eq 'Return') { & $siteEkle } })
@@ -1214,6 +1231,8 @@ function Show-Pencere {
     })
   # Bilgisayarla başlamıyorsa ya da kapanmışsa, pencereyi açmak köprüyü başlatmaya yeter (yönetici izni gerekmez).
   $kopruyuUyandir = { if ((Test-Path $KopruDosya) -and -not (Test-KopruCalisiyor)) { Start-Kopru } }
+  # Klasör taşındıysa başlangıç kaydı yeni yeri göstersin.
+  if (Test-Baslangic $PencereBaslangic) { try { Set-Baslangic $true $PencereBaslangic $PSCommandPath } catch {} }
   $w.Add_ContentRendered({ & $kopruyuUyandir; & $kontrolBaslat; $zaman.Start() })
   $w.Add_Closed({
       $zaman.Stop()
@@ -1230,9 +1249,10 @@ function Show-Pencere {
 # ---------------------------------------------------------------- giriş
 
 function Start-Barkidpi {
-  if ($Islem -eq 'Sina') {   # Barkidpi.cmd pencereyi gizli açmadan önce sorar: Windows bu betiğe izin veriyor mu?
-    try { Add-Type -AssemblyName PresentationFramework -ErrorAction Stop; $null = [Windows.Visibility]::Visible; exit 0 } catch { exit 5 }
+  if ($Islem -eq 'Pencere') {   # Barkidpi.cmd: Windows bu betiğe izin veriyorsa pencereyi açar, vermiyorsa .cmd nedenini yazar
+    try { Add-Type -AssemblyName PresentationFramework -ErrorAction Stop; $null = [Windows.Visibility]::Visible; Start-Gizli $PSCommandPath; exit 0 } catch { exit 5 }
   }
+  if ($Islem -eq 'Baslat') { if (Test-Path $KopruDosya) { Start-Kopru } else { Start-Gizli $PSCommandPath }; exit 0 }   # oturum açılınca
   if ($Islem -eq 'KopruCalis') { Invoke-KopruCalis; exit 0 }
   if ($Islem -in 'Kur', 'Kopru', 'Kaldir', 'BaslangicAc', 'BaslangicKapat') {
     # DNS ayarı yönetici izni ister: gerekirse kendini yönetici olarak yeniden açar.
@@ -1256,9 +1276,10 @@ function Start-Barkidpi {
     $kod = 0
     if ($Islem -eq 'Kaldir') {
       $kod = [Math]::Max([int](Uninstall-Kopru), [int](Uninstall-Barkidpi))
+      try { Set-Baslangic $false $PencereBaslangic } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
     } elseif ($Islem -like 'Baslangic*') {
-      if (Test-Path $KopruDosya) { try { Set-KopruBaslangic ($Islem -eq 'BaslangicAc') } catch { Write-Host $_.Exception.Message -ForegroundColor Red; $kod = 1 } }
-      else { Write-Host 'Köprü kurulu değil. DNS ayarı kalıcıdır, bilgisayarla başlaması gerekmez.' }
+      if (Test-Path $KopruDosya) { try { Copy-KopruBetik; Set-Baslangic ($Islem -eq 'BaslangicAc') } catch { Write-Host $_.Exception.Message -ForegroundColor Red; $kod = 1 } }
+      else { Write-Host 'Köprü kurulu değil. DNS ayarı kalıcıdır, bilgisayarla başlaması gerekmez; pencere açılsın istersen kutuyu pencerede işaretle.' }
     } elseif ($Islem -eq 'Kopru') {
       $kod = Install-Kopru ($Siteler -split ',')
       if ($kod -eq 0) { Write-Host 'Köprüyü başlatmak için Barkidpi penceresini bir kez aç (zaten çalışıyorsa gerekmez).' }

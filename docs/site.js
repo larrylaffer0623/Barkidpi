@@ -141,7 +141,7 @@ if (kapak) {
   };
   const goster = d => {
     saat.forEach(clearTimeout); saat = []; yaz(d, ...DURUM[kopru ? (d === 'acik' ? 'kopruAcik' : 'kopruEngel') : d]);
-    ana.disabled = false; ana.hidden = d !== 'engel'; ikincil.hidden = d !== 'acik'; $('pKutu').hidden = !(kopru && d === 'acik');
+    ana.disabled = false; ana.hidden = d !== 'engel'; ikincil.hidden = d !== 'acik'; $('pKutu').hidden = d !== 'acik'; $('pKutu').firstChild.checked = kopru;
     ikincil.textContent = kopru ? 'Köprüyü kaldır, eski ayara dön' : 'Eski DNS ayarına dön';
   };
   const calistir = (metin, sonuc) => {

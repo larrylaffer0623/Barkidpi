@@ -6,7 +6,7 @@
 #>
 param([Parameter(Mandatory)][string]$Zip)
 $ErrorActionPreference = 'Stop'
-$Surum = 'v3.0'
+$Surum = 'v3.1'
 
 $Kok = Split-Path $PSScriptRoot
 $Depo = 'https://github.com/larrylaffer0623/Barkidpi'

@@ -246,14 +246,22 @@ function Remove-AdKurali($adlar) { if ($silmeBozuk) { throw 'kural silinemedi' }
 $PSCommandPathAsil = Join-Path $PSScriptRoot 'Barkidpi.ps1'
 Bekle 'kopru kur: kod'                 0         (Install-Kopru 'discord.com')
 Bekle 'kopru kur: discord ailesi'      $true     (($kurallar -contains 'discord.gg') -and ($kurallar -contains 'discord.media'))
-Bekle 'kopru kur: baslangicta acilir'  $true     (Test-KopruBaslangic)
-Set-KopruBaslangic $false
-Bekle 'baslangic kapatildi'            $false    (Test-KopruBaslangic)
-Set-KopruBaslangic $false
+Bekle 'kopru kur: baslangicta acilir'  $true     (Test-Baslangic)
+Set-Baslangic $false
+Bekle 'baslangic kapatildi'            $false    (Test-Baslangic)
+Set-Baslangic $false
 $null = Install-Kopru 'discord.com'
-Bekle 'baslangic: yeniden kurunca kapali kalir' $false (Test-KopruBaslangic)
-Set-KopruBaslangic $true
-Bekle 'baslangic: komut dogru betik'   $true     (Get-ItemProperty $KopruBaslangic).Barkidpi.EndsWith("-File `"$KopruBetik`" KopruCalis")
+Bekle 'baslangic: yeniden kurunca kapali kalir' $false (Test-Baslangic)
+Set-Baslangic $true
+Bekle 'baslangic: komut dogru betik'   $true     (Get-ItemProperty $KopruBaslangic).Barkidpi.EndsWith("-File `"$KopruBetik`" Baslat")
+$PencereBaslangic = 'HKCU:\Software\BarkidpiTest\Pencere'   # anahtar yokken de acilabilmeli
+Bekle 'pencere baslangici: kapali gelir' $false  (Test-Baslangic $PencereBaslangic)
+Set-Baslangic $true $PencereBaslangic 'C:\bir yer\Barkidpi.ps1'
+Bekle 'pencere baslangici: komut'     $true     (Get-ItemProperty $PencereBaslangic).Barkidpi.EndsWith('-File "C:\bir yer\Barkidpi.ps1" Baslat')
+Set-Baslangic $false
+Bekle 'pencere baslangici: kopruden ayri' $true  (Test-Baslangic $PencereBaslangic)
+Set-Baslangic $true; Set-Baslangic $false $PencereBaslangic
+Bekle 'pencere baslangici: kapanir'   'False True' "$(Test-Baslangic $PencereBaslangic) $(Test-Baslangic)"
 Bekle 'kopru kur: betik kopyasi ayni'  (Get-FileHash $PSCommandPathAsil).Hash (Get-FileHash $KopruBetik).Hash
 Bekle 'kopru: ikinci site eklenir'     0         (Install-Kopru 'https://roblox.com/x')
 Bekle 'kopru: eskiler durur'           $true     (($kurallar -contains 'roblox.com') -and ($kurallar -contains 'discord.com'))
@@ -266,10 +274,10 @@ Bekle 'kopru: alt alan adi bizim'      $true     (Test-KopruSitesi 'www.roblox.c
 Bekle 'kopru: gecersiz site'           1         (Install-Kopru '"; calc')
 $silmeBozuk = $true
 Bekle 'kopru kaldir: kural silinemedi' 1         (Uninstall-Kopru)
-Bekle 'kural kaldiysa kopru durur'     $true     ((Test-Path $KopruDosya) -and (Test-KopruBaslangic))
+Bekle 'kural kaldiysa kopru durur'     $true     ((Test-Path $KopruDosya) -and (Test-Baslangic))
 $silmeBozuk = $false
 Bekle 'kopru kaldir: kod'              0         (Uninstall-Kopru)
-Bekle 'kopru kaldir: iz yok'           $false    ((Test-Path $KopruDosya) -or (Test-Path $KopruBetik) -or (Test-KopruBaslangic) -or $kurallar.Count)
+Bekle 'kopru kaldir: iz yok'           $false    ((Test-Path $KopruDosya) -or (Test-Path $KopruBetik) -or (Test-Baslangic) -or $kurallar.Count)
 if (-not (Test-KopruCalisiyor)) {
   $dolu = New-Object Net.Sockets.TcpListener([Net.IPAddress]$KopruAdres, 443); $dolu.ExclusiveAddressUse = $true; $dolu.Start()
   Bekle 'baska program 443te: kopru sanilmaz' $false (Test-KopruCalisiyor)
@@ -279,7 +287,7 @@ if (-not (Test-KopruCalisiyor)) {
 }
 $kuralBozuk = $true
 Bekle 'kopru kurulamadi: kod'          1         (Install-Kopru 'discord.com')
-Bekle 'kopru kurulamadi: iz yok'       $false    ((Test-Path $KopruDosya) -or (Test-KopruBaslangic))
+Bekle 'kopru kurulamadi: iz yok'       $false    ((Test-Path $KopruDosya) -or (Test-Baslangic))
 Remove-Item $KopruBaslangic -Recurse
 
 Sifirla
